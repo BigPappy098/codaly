@@ -25,7 +25,13 @@ const wfById = (id) => S.workflows.find((w) => w.id === id);
 const chiefId = (wf = S.wf) => [...S.agents.values()].find((a) => a.kind === 'chief' && wfOf(a) === wf && !a.archived)?.id || 'chief';
 const isChief = (a) => a?.kind === 'chief';
 const MODELS = [['haiku', 'Haiku', 'Fastest, lightest on usage'], ['sonnet', 'Sonnet', 'Balanced: the default'], ['opus', 'Opus', 'Strong reasoning, uses more'], ['fable', 'Fable', 'Most capable. Falls back automatically when its allowance runs out']];
-const modelLabel = (a) => (a.model === 'fable' && a.effective_model && a.effective_model !== 'fable' ? `fable→${a.effective_model}` : a.model);
+const EFFORTS = [['', 'Recommended'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['xhigh', 'Extra high'], ['max', 'Max']];
+const modelName = (m) => MODELS.find(([k]) => k === m)?.[1] || m;
+const effortName = (v) => EFFORTS.find(([k]) => k === v)?.[1] || 'Recommended';
+const EFFORT_SHORT = { low: 'low', medium: 'med', high: 'high', xhigh: 'x-high', max: 'max' };
+const effortSelect = (attrs, val, firstLabel = 'Recommended') => `<select ${attrs}>${EFFORTS.map(([v, l]) => `<option value="${v}" ${v === (val || '') ? 'selected' : ''}>${v ? l : firstLabel}</option>`).join('')}</select>`;
+const modelLabelBase = (a) => (a.model === 'fable' && a.effective_model && a.effective_model !== 'fable' ? `fable→${a.effective_model}` : a.model);
+const modelLabel = (a) => `${modelLabelBase(a)}${a.effective_effort ? ` · ${EFFORT_SHORT[a.effective_effort] || a.effective_effort}` : ''}`;
 const computerOf = (a) => (a.kind === 'cloud' ? 'cloud' : a.workstation === 'host' ? 'host' : a.ws_mode === 'desktop' ? 'desktop' : 'light');
 const isCloud = (a) => a?.kind === 'cloud';
 const COMPUTERS = [['light', '◫ Light'], ['desktop', '▣ Desktop'], ['host', '⌂ This machine']];
@@ -805,6 +811,7 @@ function renderPanel(force) {
       <label class="f"><span>Role ${saved('role')}</span><input data-field="role" value="${esc(a.role)}" maxlength="200"></label>`}
     <label class="f"><span>${isChief(a) ? 'Standing instructions' : 'Instructions'} ${saved('instructions')}</span><textarea data-field="instructions" rows="4" placeholder="${isChief(a) ? 'e.g. I live in Austin. Keep reports short. Never spend money without asking.' : 'How it should work, tone, boundaries…'}">${esc(a.instructions)}</textarea></label>
     <label class="f"><span>Model</span>${seg('model', MODELS.map(([v, l]) => [v, l]), a.model)}</label>
+    <label class="f"><span>Reasoning</span>${effortSelect('data-field="effort"', a.effort, `Use the ${esc(modelName(a.effective_model || a.model))} setting (${effortName(S.settings.effortByModel?.[a.effective_model || a.model] || '')})`)}</label>
     <label class="f"><span>Autonomy</span>${seg('autonomy', [['ask', 'Ask first'], ['trusted', 'Trusted']], a.autonomy)}</label>
     ${isChief(a) ? '' : `<label class="f"><span>Reports to</span><select data-field="parent_id">${parents.map((p) => `<option value="${esc(p.id)}" ${p.id === a.parent_id ? 'selected' : ''}>${esc(p.icon)} ${esc(p.name)}</option>`).join('')}</select></label>`}
     <div class="f"><span>Always allowed</span><div class="tools-allowed">${a.allowed_tools.length ? a.allowed_tools.map((t) => `<span>${esc(t.replace(/^mcp__/, ''))}<button type="button" data-rm="${esc(t)}" title="Revoke">×</button></span>`).join('') : '<em class="note" style="margin:0">Nothing yet. Pick "Always" on an approval to add one.</em>'}</div></div>
@@ -1000,12 +1007,13 @@ function renderSettings() {
     </section>
     <section><h3>♛ Chief of Staff <em>${esc(wfById(S.wf)?.name || 'Main')} workflow</em></h3>
       <label class="f"><span>Model</span>${seg('chief-model', MODELS.map(([v, l]) => [v, l]), chief?.model)}</label>
+      <label class="f"><span>Reasoning</span>${effortSelect('data-setting="chief-effort"', chief?.effort, `Use the ${esc(modelName(chief?.effective_model || chief?.model || ''))} setting (${effortName(S.settings.effortByModel?.[chief?.effective_model || chief?.model] || '')})`)}</label>
       <label class="f"><span>Autonomy on this machine</span>${seg('chief-autonomy', [['ask', 'Ask first'], ['trusted', 'Trusted']], chief?.autonomy)}</label>
       <label class="f"><span>Standing instructions</span><textarea data-chief="instructions" rows="3" placeholder="e.g. I live in Austin. Keep reports short. Never spend money without asking.">${esc(chief?.instructions || '')}</textarea></label>
     </section>
-    <section><h3>✦ New agents</h3>
-      <label class="f"><span>Default model</span>${seg('defaultModel', MODELS.map(([v, l]) => [v, l]), S.settings.defaultModel)}</label>
-      <label class="f"><span>Default computer</span>${seg('defaultComputerChoice', COMPUTERS, S.settings.defaultComputer === 'host' ? 'host' : S.settings.defaultComputerMode || 'light')}</label>
+    <section><h3>✦ Agents the Chief creates</h3>
+      <p class="note" style="margin-top:2px">The Chief picks each agent's model and computer for the job. You choose how hard each model thinks. <b>Recommended</b> uses the model's own default; higher levels are slower and use more of your plan.</p>
+      <div class="effort-grid">${MODELS.map(([m, l]) => `<label class="f"><span>${l}</span>${effortSelect(`data-setting="effort:${m}"`, S.settings.effortByModel?.[m])}</label>`).join('')}</div>
       <label class="f"><span>When Fable runs out, use</span>${seg('fableFallback', [['opus', 'Opus'], ['sonnet', 'Sonnet'], ['haiku', 'Haiku']], S.settings.fableFallback)}</label>
       <p class="note">Fable: ${S.models?.fableAvailable ? '<b style="color:var(--mint)">available</b>' : `<b style="color:var(--amber)">used up until ${new Date(S.models?.fableUntil).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</b>. Fable agents use the fallback until then.`}</p>
     </section>
@@ -1035,6 +1043,15 @@ function renderSettings() {
     </section>`;
 }
 let setTimer;
+$('#settings').addEventListener('change', async (e) => {
+  const sel = e.target.closest('select[data-setting]'); if (!sel) return;
+  const k = sel.dataset.setting;
+  try {
+    if (k === 'chief-effort') await patchAgent(chiefId(), { effort: sel.value });
+    else if (k.startsWith('effort:')) await api('/api/settings', { method: 'POST', body: { effortByModel: { [k.slice(7)]: sel.value } } });
+    toast('Saved');
+  } catch (err) { toast(err.message, true); }
+});
 $('#settings').addEventListener('input', (e) => {
   const r = e.target.closest('[data-set]');
   if (r) {

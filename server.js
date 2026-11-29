@@ -88,6 +88,7 @@ CREATE TABLE IF NOT EXISTS templates(
 `);
 try { db.exec(`ALTER TABLE agents ADD COLUMN workflow_id TEXT DEFAULT 'main'`); } catch {}
 try { db.exec(`ALTER TABLE tasks ADD COLUMN files TEXT DEFAULT '[]'`); } catch {}
+try { db.exec(`ALTER TABLE agents ADD COLUMN effort TEXT DEFAULT ''`); } catch {}
 if (!db.prepare("SELECT id FROM workflows WHERE id='main'").get()) db.prepare("INSERT INTO workflows(id,name,icon,hue,sort,created_at) VALUES('main','Main','♛',82,0,?)").run(Date.now());
 try { db.exec(`ALTER TABLE agents ADD COLUMN workstation TEXT DEFAULT 'isolated'`); } catch {}
 try { db.exec(`ALTER TABLE agents ADD COLUMN ws_mode TEXT DEFAULT 'light'`); } catch {}
@@ -103,6 +104,7 @@ const DEFAULT_SETTINGS = {
   paused: false,
   defaultModel: 'sonnet', defaultComputer: 'isolated', defaultComputerMode: 'light',
   fableFallback: 'opus', // used while Fable allowance is used up
+  effortByModel: { haiku: '', sonnet: '', opus: '', fable: '' }, // reasoning level per model ('' = the model's recommended default)
   reserveMB: 700,        // memory always kept free for you
   maxParallel: 12,       // ceiling on agents running at once (memory decides below this)
   maxComputers: 8,       // ceiling on computers awake at once
@@ -169,7 +171,10 @@ function emit(agentId, kind, data) {
   broadcast('event', { id: Number(lastInsertRowid), agent_id: agentId, kind, data, ts });
 }
 const modelStatus = () => ({ fableAvailable: fableAvailable(), fableUntil, fallback: settings.fableFallback });
-const publicAgent = (a) => ({ ...a, effective_model: effectiveModel(a.model), allowed_tools: JSON.parse(a.allowed_tools || '[]'), running: running.has(a.id),
+const EFFORTS = ['', 'low', 'medium', 'high', 'xhigh', 'max'];
+// an agent's own override wins; otherwise the user's preset for the model it's actually running on
+const effortFor = (a) => a.effort || settings.effortByModel?.[effectiveModel(a.model)] || '';
+const publicAgent = (a) => ({ ...a, effective_model: effectiveModel(a.model), effective_effort: effortFor(a), allowed_tools: JSON.parse(a.allowed_tools || '[]'), running: running.has(a.id),
   ws_status: a.workstation === 'isolated' ? (wsState.get(a.id) || 'none') : 'host' });
 function pushAgent(id) { const a = getAgent(id); if (a) broadcast('agent', publicAgent(a)); }
 function pushTask(id) { const t = getTask(id); if (t) { broadcast('task', t); cloud?.onTaskUpdate(t); } }
@@ -519,7 +524,7 @@ You are the CHIEF OF STAFF. The user talks to you directly. Your job:
 ${cloud?.enabled() ? `   ☁ CLOUD: for heavy, long or parallel self-contained work (big research sweeps, scraping, data crunching, builds), create an agent with create_agent computer: "cloud" (give it a name for the job, e.g. "Vacuum research") and delegate_task to it. It runs on Anthropic's cloud (4 CPU, 16 GB, Chrome, full internet) instead of this machine, starts fresh (no memory), can't see your team or the user's files, and retires itself when its job is done. Give complete instructions and say which files to send back. Several can run at once (limit ${cloud.publicState().firesPerHour} jobs/hour). Its usage counts against the user's plan. Don't create one unless the work needs it.` : ''}
 ${links.length ? `   BRIDGES: you can hand work to these other workflows' Chiefs with mcp__team__message_workflow (asynchronous; the result comes back to you like a delegated task):\n${links.map((w) => `     - ${w.id}: ${w.icon} ${w.name}`).join('\n')}\n   Use them when the work belongs to that workflow. Don't use them for things your own team can do.` : '   This workflow has no bridges to other workflows, so it works alone.'}
 4. When results come back, check them, combine them, and give the user a crisp report.
-5. Keep the team lean: use kind "oneoff" for single jobs, and retire agents that are no longer useful. Prefer model "sonnet"; use "haiku" for simple jobs, "opus" for hard reasoning, and "fable" (the most capable; automatically falls back when its allowance is used up) for the hardest work. All agents share the user's usage limits.
+5. Keep the team lean: use kind "oneoff" for single jobs, and retire agents that are no longer useful. Choosing each agent's model and computer is your call, based on the job: "haiku" for simple, fast jobs, "sonnet" for most work, "opus" for hard reasoning, "fable" (the most capable; falls back automatically when its allowance is used up) for the hardest work. You don't set reasoning effort: the user's per-model reasoning settings apply automatically. All agents share the user's usage limits.
 ${a.instructions ? `\nStanding instructions from the user:\n${a.instructions}` : ''}`;
   }
   return `${common}
@@ -659,6 +664,7 @@ async function startRun(agent, task) {
     ...(disallowed.length ? ['--disallowedTools', disallowed.join(',')] : []),
     ...(agent.workstation === 'host' ? ['--add-dir', sharedDir(agent.workflow_id)] : []),
   ];
+  const effort = effortFor(agent); if (effort) args.push('--effort', effort);
   if (agent.session_id) args.push('--resume', agent.session_id);
 
   const proc = spawn(CLAUDE, args, { cwd, stdio: ['pipe', 'pipe', 'pipe'],
@@ -902,6 +908,7 @@ const routes = [
     const b = await body(req);
     const wf = b.workflow_id && getWf(b.workflow_id) ? b.workflow_id : (b.parent_id ? wfOf(b.parent_id) : 'main');
     const a = createAgent({ ...b, created_by: 'user', workflow_id: wf, parent_id: b.parent_id || chiefOf(wf) });
+    if (EFFORTS.includes(b.effort) && b.effort) { q('UPDATE agents SET effort=? WHERE id=?').run(b.effort, a.id); pushAgent(a.id); }
     if (b.task) enqueue({ agent_id: a.id, from_id: 'user', body: b.task });
     json(res, 200, { agent: publicAgent(a) });
   }],
@@ -909,13 +916,14 @@ const routes = [
     const b = await body(req); const a = getAgent(id); if (!a) return json(res, 404, { error: 'not found' });
     const f = { name: b.name ?? a.name, icon: b.icon ?? a.icon, role: b.role ?? a.role, instructions: b.instructions ?? a.instructions,
       model: MODELS.includes(b.model) ? b.model : a.model,
+      effort: EFFORTS.includes(b.effort) ? b.effort : a.effort,
       autonomy: ['ask', 'trusted'].includes(b.autonomy) ? b.autonomy : a.autonomy,
       workstation: ['isolated', 'host'].includes(b.workstation) ? b.workstation : a.workstation,
       ws_mode: ['light', 'desktop'].includes(b.ws_mode) ? b.ws_mode : a.ws_mode,
       parent_id: a.kind === 'chief' ? null : (b.parent_id && getAgent(b.parent_id) && b.parent_id !== id && wfOf(b.parent_id) === a.workflow_id ? b.parent_id : a.parent_id),
       allowed_tools: Array.isArray(b.allowed_tools) ? JSON.stringify(b.allowed_tools) : a.allowed_tools };
-    q('UPDATE agents SET name=?,icon=?,role=?,instructions=?,model=?,autonomy=?,workstation=?,parent_id=?,allowed_tools=? WHERE id=?')
-      .run(f.name, f.icon, f.role, f.instructions, f.model, f.autonomy, f.workstation, f.parent_id, f.allowed_tools, id);
+    q('UPDATE agents SET name=?,icon=?,role=?,instructions=?,model=?,effort=?,autonomy=?,workstation=?,parent_id=?,allowed_tools=? WHERE id=?')
+      .run(f.name, f.icon, f.role, f.instructions, f.model, f.effort ?? '', f.autonomy, f.workstation, f.parent_id, f.allowed_tools, id);
     if (a.workstation === 'isolated' && f.workstation === 'host' && wsInfo.has(id)) sleepWorkstation(id);
     if (f.ws_mode !== a.ws_mode) await setComputerMode(id, f.ws_mode);
     pushAgent(id); json(res, 200, { ok: true });
@@ -992,6 +1000,7 @@ const routes = [
     }
     if (MODELS.includes(b.defaultModel)) settings.defaultModel = b.defaultModel;
     if (['opus', 'sonnet', 'haiku'].includes(b.fableFallback)) settings.fableFallback = b.fableFallback;
+    if (b.effortByModel && typeof b.effortByModel === 'object') for (const m of MODELS) if (EFFORTS.includes(b.effortByModel[m])) settings.effortByModel = { ...settings.effortByModel, [m]: b.effortByModel[m] };
     if (['isolated', 'host'].includes(b.defaultComputer)) settings.defaultComputer = b.defaultComputer;
     if (['light', 'desktop'].includes(b.defaultComputerMode)) settings.defaultComputerMode = b.defaultComputerMode;
     if (b.reset === true) settings = { ...DEFAULT_SETTINGS, paused: settings.paused };
