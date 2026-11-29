@@ -146,7 +146,9 @@ const listBridges = () => q('SELECT * FROM bridges ORDER BY id').all();
 const canSend = (from, to) => listBridges().some((b) => (b.a === from && b.b === to) || (b.mode === 'two-way' && b.a === to && b.b === from));
 const linkedWorkflows = (wf) => listWorkflows().filter((w) => w.id !== wf && canSend(wf, w.id));
 
-q(`UPDATE tasks SET status='queued' WHERE status='running'`).run();
+// Local runs died with the restart, so requeue them. Cloud jobs keep running on Anthropic's side (their inbox
+// endpoints survive restarts), so leave those alone or they'd be sent twice.
+q(`UPDATE tasks SET status='queued' WHERE status='running' AND agent_id NOT IN (SELECT id FROM agents WHERE kind='cloud')`).run();
 q(`UPDATE agents SET status='idle', activity='' WHERE status IN ('working','waiting')`).run();
 q(`UPDATE approvals SET status='expired' WHERE status='pending'`).run();
 
