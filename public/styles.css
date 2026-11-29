@@ -593,3 +593,5 @@ dialog::backdrop{background:#02030680;backdrop-filter:blur(6px)}
 .effort-grid{display:grid;grid-template-columns:1fr 1fr;gap:0 12px}
 .effort-grid .f{margin-top:12px}
 @media (max-width:760px){.effort-grid{grid-template-columns:1fr 1fr}}
+
+.st.waiting{background:#38e0ff1a;color:var(--cyan)}

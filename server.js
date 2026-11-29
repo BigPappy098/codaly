@@ -617,6 +617,43 @@ function summarizeTool(name, input = {}) {
   return { name: name.replace(/^mcp__team__/, '').replace(/^mcp__workstation__/, '🖥 ').replace(/^mcp__browser__browser_/, '🌐 ').replace(/^mcp__/, ''), detail: short };
 }
 
+// A report run belongs to the manager's own task that handed out the work (its "anchor").
+function anchorOf(t) {
+  for (let i = 0; t && t.type === 'report' && i < 12; i++) {
+    const child = t.parent_task ? getTask(t.parent_task) : null;
+    const orig = child?.parent_task ? getTask(child.parent_task) : null;
+    if (!orig || orig.agent_id !== t.agent_id) return t;
+    t = orig;
+  }
+  return t;
+}
+const pendingChildren = (taskId) => q(`SELECT COUNT(*) n FROM tasks WHERE parent_task=? AND type='task' AND status IN ('queued','running','waiting')`).get(taskId).n;
+// A run ended. If its task still has delegated work out, it waits; otherwise its result goes up the chain.
+function settleRun(agent, cur, failed, result) {
+  const anchor = anchorOf(cur);
+  const open = ['running', 'waiting'].includes(anchor.status) || anchor.id === cur.id;
+  const waiting = !failed && open && pendingChildren(anchor.id) > 0;
+  q('UPDATE tasks SET status=?, result=?, updated_at=? WHERE id=?').run(waiting && anchor.id === cur.id ? 'waiting' : failed ? 'failed' : 'done', result, now(), cur.id);
+  pushTask(cur.id);
+  if (anchor.id !== cur.id && open) {
+    q('UPDATE tasks SET status=?, result=?, updated_at=? WHERE id=?').run(waiting ? 'waiting' : failed ? 'failed' : 'done', result, now(), anchor.id);
+    pushTask(anchor.id);
+  }
+  const n = waiting ? pendingChildren(anchor.id) : 0;
+  emit(agent.id, waiting ? 'waiting' : failed ? 'failed' : 'done', { task: anchor.id, text: waiting ? `Waiting on ${n} delegated task${n > 1 ? 's' : ''}` : String(result).slice(0, 4000) });
+  if (!waiting && open) routeResult(agent, getTask(anchor.id), failed);
+}
+// safety net: a task left waiting with nothing outstanding (e.g. a delegated task was cancelled) settles on its own
+setInterval(() => {
+  for (const t of q(`SELECT * FROM tasks WHERE status='waiting'`).all()) {
+    if (pendingChildren(t.id) || running.has(t.agent_id) || q(`SELECT COUNT(*) n FROM tasks WHERE agent_id=? AND type='report' AND status IN ('queued','running')`).get(t.agent_id).n) continue;
+    const agent = getAgent(t.agent_id); if (!agent) continue;
+    q(`UPDATE tasks SET status='done', updated_at=? WHERE id=?`).run(now(), t.id); pushTask(t.id);
+    emit(agent.id, 'done', { task: t.id, text: t.result || '' });
+    routeResult(agent, getTask(t.id), false);
+  }
+}, 60e3);
+
 function failTask(agent, task, msg) {
   running.delete(agent.id);
   q('UPDATE tasks SET status=?, result=?, updated_at=? WHERE id=?').run('failed', msg, now(), task.id);
@@ -725,17 +762,14 @@ async function startRun(agent, task) {
     if (cur.status === 'running') {
       const failed = isError || (code !== 0 && !finalText);
       const result = failed ? (finalText || stderr.trim() || `Exited with code ${code ?? signal}`) : finalText;
-      q('UPDATE tasks SET status=?, result=?, updated_at=? WHERE id=?').run(failed ? 'failed' : 'done', result, now(), task.id);
-      pushTask(task.id);
-      emit(agent.id, failed ? 'failed' : 'done', { task: task.id, text: result.slice(0, 4000) });
       if (/No conversation found|session.*not found/i.test(stderr + result)) q('UPDATE agents SET session_id=NULL WHERE id=?').run(agent.id);
-      routeResult(agent, getTask(task.id), failed);
+      settleRun(agent, getTask(task.id), failed, result);
     }
     const a = getAgent(agent.id);
     if (a && !a.archived) {
       const more = q(`SELECT COUNT(*) n FROM tasks WHERE agent_id=? AND status='queued'`).get(agent.id).n;
       // A one-off retires only when it has nothing queued AND nothing it delegated is still pending.
-      const pending = q(`SELECT COUNT(*) n FROM tasks WHERE from_id=? AND type='task' AND status IN ('queued','running')`).get(agent.id).n;
+      const pending = q(`SELECT COUNT(*) n FROM tasks WHERE from_id=? AND type='task' AND status IN ('queued','running','waiting')`).get(agent.id).n;
       if (a.kind === 'oneoff' && !more && !pending) retireAgent(agent.id);
       else setStatus(agent.id, cur.status === 'cancelled' ? 'idle' : (isError ? 'error' : 'idle'), '');
     }
@@ -752,6 +786,7 @@ function attachFiles(agent, task, files) {
   const list = files.map((f) => { const abs = path.join(root, f.rel); let size = 0; try { size = fs.statSync(abs).size; } catch {} return { name: f.name || path.basename(f.rel), rel: f.rel, size, kind: fileKind(f.rel), title: f.title || '' }; })
     .filter((f) => f.size > 0 || fs.existsSync(path.join(root, f.rel)));
   if (!list.length) return [];
+  if (task) task = anchorOf(getTask(task.id));
   if (task) { const prev = JSON.parse(getTask(task.id)?.files || '[]'); q('UPDATE tasks SET files=? WHERE id=?').run(JSON.stringify([...prev, ...list]), task.id); }
   // each chat shows a given file once, even if it's re-shared further up the chain
   const announced = (id) => new Set(q("SELECT data FROM events WHERE agent_id=? AND kind='files'").all(id).flatMap((e) => JSON.parse(e.data).files.map((f) => f.rel)));
@@ -970,7 +1005,7 @@ const routes = [
   ['POST', /^\/api\/tasks\/(\d+)\/cancel$/, (req, res, [id]) => {
     const t = getTask(Number(id)); if (!t) return json(res, 404, { error: 'not found' });
     if (t.status === 'running') stopAgent(t.agent_id);
-    else if (t.status === 'queued') { q(`UPDATE tasks SET status='cancelled', updated_at=? WHERE id=?`).run(now(), t.id); pushTask(t.id); }
+    else if (t.status === 'queued' || t.status === 'waiting') { q(`UPDATE tasks SET status='cancelled', updated_at=? WHERE id=?`).run(now(), t.id); pushTask(t.id); }
     json(res, 200, { ok: true });
   }],
   ['POST', /^\/api\/schedules$/, async (req, res) => json(res, 200, { schedule: createSchedule({ ...(await body(req)), created_by: 'user' }) })],
@@ -1033,7 +1068,7 @@ const routes = [
     const b = await body(req);
     if (caller.kind !== 'chief') return json(res, 403, { error: 'Only your workflow\'s Chief can message other workflows. Ask your Chief.' });
     if (!getWf(b.workflow_id) || !canSend(caller.workflow_id, b.workflow_id)) return json(res, 403, { error: 'There is no bridge from your workflow to that one. The user can add one in the dashboard.' });
-    const cur = running.get(caller.id); const parent = cur ? getTask(cur.taskId) : null;
+    const cur = running.get(caller.id); const parent = cur ? anchorOf(getTask(cur.taskId)) : null;
     const target = chiefOf(b.workflow_id);
     const task = enqueue({ agent_id: target, from_id: caller.id, title: b.title, body: `[Via bridge from the "${getWf(caller.workflow_id).name}" workflow]\n${b.task}`, parent_task: parent?.id, depth: (parent?.depth || 0) + 1 });
     emit(caller.id, 'delegate', { to: target, task: task.id, title: task.title, text: b.task, bridge: b.workflow_id });
@@ -1049,7 +1084,7 @@ const routes = [
     const b = await body(req);
     if (b.agent_id === caller.id) return json(res, 400, { error: 'You cannot delegate to yourself.' });
     if (wfOf(b.agent_id) !== caller.workflow_id) return json(res, 403, { error: 'That agent is not on your team. Other workflows are reachable only through bridges (message_workflow).' });
-    const cur = running.get(caller.id); const parent = cur ? getTask(cur.taskId) : null;
+    const cur = running.get(caller.id); const parent = cur ? anchorOf(getTask(cur.taskId)) : null;
     const task = enqueue({ agent_id: b.agent_id, from_id: caller.id, title: b.title, body: b.task, parent_task: parent?.id, depth: (parent?.depth || 0) + 1 });
     emit(caller.id, 'delegate', { to: b.agent_id, task: task.id, title: task.title, text: b.task });
     json(res, 200, { task });

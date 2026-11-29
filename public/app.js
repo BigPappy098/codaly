@@ -162,7 +162,7 @@ function renderTop() {
   const mw = $('#m-working'), mn = $('#m-needs');
   $('b', mw).textContent = working; mw.toggleAttribute('data-zero', !working); mw.hidden = !working && false;
   $('b', mn).textContent = S.approvals.size; mn.toggleAttribute('data-zero', !S.approvals.size);
-  const active = [...S.tasks.values()].filter((t) => t.status === 'queued' || t.status === 'running').length;
+  const active = [...S.tasks.values()].filter((t) => ['queued', 'running', 'waiting'].includes(t.status)).length;
   $('#task-count').textContent = active || ''; $('#tab-badge').hidden = !active;
   // usage rings
   const w = S.rateLimit?.unifiedWindows || {};
@@ -652,6 +652,7 @@ function appendEvent(ev, isLive) {
       }
       case 'schedule': html = `<div class="chip ok"><b>⏰ scheduled</b><span>${esc(nameOf(d.agent))} · ${esc(d.label)} · ${esc(d.task)}</span></div>`; break;
       case 'approval': html = `<div class="chip ${/allow|answer/.test(d.status) ? 'ok' : 'err'}"><b>${d.kind === 'question' ? 'answer' : esc(String(d.tool).replace(/^mcp__/, ''))}</b><span>${esc(d.status)}${d.answer ? ` · ${esc(d.answer)}` : ''}</span></div>`; break;
+      case 'waiting': html = `<div class="divider">⏳ ${esc(d.text)} · ${ago(ev.ts)}</div>`; break;
       case 'done': html = `<div class="divider">✓ task #${d.task} complete · ${ago(ev.ts)}</div>`; break;
       case 'failed': html = `<div class="card-ev fail"><div class="t">✕ Task #${d.task} failed</div><div class="b">${esc(d.text)}</div></div>`; break;
       case 'system': html = `<div class="divider">${esc(d.text)}</div>`; break;
@@ -924,13 +925,13 @@ $('#tab-computer').addEventListener('click', async (e) => {
 // ═════════════════════════ tasks ═════════════════════════
 function taskRows(filter, onlyAgent) {
   const list = [...S.tasks.values()].filter((t) => t.type === 'task' && inWf(S.agents.get(t.agent_id)) && (!onlyAgent || t.agent_id === onlyAgent)).sort((a, b) => b.id - a.id)
-    .filter((t) => filter === 'all' || (filter === 'active' ? ['queued', 'running'].includes(t.status) : ['done', 'failed', 'cancelled'].includes(t.status)));
+    .filter((t) => filter === 'all' || (filter === 'active' ? ['queued', 'running', 'waiting'].includes(t.status) : ['done', 'failed', 'cancelled'].includes(t.status)));
   if (!list.length) return `<div class="empty-note">${filter === 'active' ? 'Nothing running. The team is idle.' : 'No tasks yet.'}</div>`;
   return list.map((t) => {
     const a = S.agents.get(t.agent_id); const open = S.openTasks.has(t.id);
     return `<div class="task" data-id="${t.id}">
       <div class="tt"><span class="st ${t.status}">${t.status}</span><b>#${t.id} ${esc(t.title)}</b></div>
-      <div class="route"><span>${esc(nameOf(t.from_id))} → ${esc(a?.icon || '')} ${esc(a?.name || t.agent_id)}</span><span>${ago(t.updated_at)}${['queued', 'running'].includes(t.status) ? ` · <a class="x" data-cancel="${t.id}">cancel</a>` : ''}</span></div>
+      <div class="route"><span>${esc(nameOf(t.from_id))} → ${esc(a?.icon || '')} ${esc(a?.name || t.agent_id)}</span><span>${ago(t.updated_at)}${['queued', 'running', 'waiting'].includes(t.status) ? ` · <a class="x" data-cancel="${t.id}">cancel</a>` : ''}</span></div>
       ${open ? `<div class="res"><b>Task</b>\n${esc(t.body)}${t.result ? `\n\n<b>Result</b>\n${esc(t.result)}` : ''}</div>` : ''}</div>`;
   }).join('');
 }
