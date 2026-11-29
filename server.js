@@ -12,6 +12,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { createCloud } from './cloud.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 4777;
@@ -151,6 +152,7 @@ q(`UPDATE approvals SET status='expired' WHERE status='pending'`).run();
 
 // ───────────────────────── live stream (SSE) ─────────────────────────
 const running = new Map();   // agentId -> { proc, taskId }
+let cloud = null;            // optional cloud workers (cloud.js), set up below
 const wsInfo = new Map();    // agentId -> { vnc, cdp, lastUsed }  (awake computers)
 const wsState = new Map();   // agentId -> 'booting' | 'running' | 'sleeping'
 const clients = new Set();
@@ -167,7 +169,7 @@ const modelStatus = () => ({ fableAvailable: fableAvailable(), fableUntil, fallb
 const publicAgent = (a) => ({ ...a, effective_model: effectiveModel(a.model), allowed_tools: JSON.parse(a.allowed_tools || '[]'), running: running.has(a.id),
   ws_status: a.workstation === 'isolated' ? (wsState.get(a.id) || 'none') : 'host' });
 function pushAgent(id) { const a = getAgent(id); if (a) broadcast('agent', publicAgent(a)); }
-function pushTask(id) { const t = getTask(id); if (t) broadcast('task', t); }
+function pushTask(id) { const t = getTask(id); if (t) { broadcast('task', t); cloud?.onTaskUpdate(t); } }
 
 // ───────────────────────── workstations (isolated computers) ─────────────────────────
 const cname = (id) => `relay-ws-${id}`;
@@ -366,8 +368,8 @@ function createAgent({ name, role, instructions = '', icon, model, kind = 'stand
      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
     id, String(name).slice(0, 40), icon || '✦', HUES[n % HUES.length], String(role).slice(0, 200), instructions || '',
     MODELS.includes(model) ? model : settings.defaultModel, parent_id, created_by,
-    kind === 'oneoff' ? 'oneoff' : kind === 'chief' ? 'chief' : 'standing', autonomy === 'trusted' ? 'trusted' : 'ask', 'idle', now(),
-    workstation === 'host' ? 'host' : 'isolated', ws_mode === 'desktop' ? 'desktop' : 'light', workflow_id);
+    kind === 'oneoff' ? 'oneoff' : kind === 'chief' ? 'chief' : kind === 'cloud' ? 'cloud' : 'standing', autonomy === 'trusted' ? 'trusted' : 'ask', 'idle', now(),
+    workstation === 'host' ? 'host' : workstation === 'cloud' ? 'cloud' : 'isolated', ws_mode === 'desktop' ? 'desktop' : 'light', workflow_id);
   fs.mkdirSync(path.join(WORKSPACES, id), { recursive: true });
   fs.mkdirSync(sharedDir(workflow_id), { recursive: true });
   const a = getAgent(id);
@@ -397,6 +399,7 @@ function createWorkflow({ name, icon, template_id }) {
   createAgent({ id: chiefOf(id), name: 'Chief of Staff', icon: '♛', kind: 'chief', parent_id: null, created_by: 'system', workflow_id: id, workstation: 'host',
     model: spec.chief?.model || mainChief?.model || settings.defaultModel, autonomy: spec.chief?.autonomy || 'ask', instructions: spec.chief?.instructions || '',
     role: `Runs the ${name} workflow: plans, builds agents, delegates, reports back.` });
+  cloud?.ensureAgents();
   const ids = { chief: chiefOf(id) };
   for (const s of spec.agents || []) {
     const a = createAgent({ name: s.name, role: s.role, instructions: s.instructions, icon: s.icon, model: s.model, kind: s.kind === 'oneoff' ? 'oneoff' : 'standing',
@@ -455,6 +458,7 @@ function retireAgent(id, { force = false } = {}) {
   const a = getAgent(id);
   if (!a) throw new Error('No such agent');
   if (a.kind === 'chief' && !force) throw new Error('A workflow\'s Chief cannot be retired. Delete the workflow instead.');
+  if (a.kind === 'cloud' && !force) throw new Error('The Cloud worker is managed in Settings → Cloud workers.');
   stopAgent(id);
   q(`UPDATE tasks SET status='cancelled', updated_at=? WHERE agent_id=? AND status='queued'`).run(now(), id);
   q(`UPDATE schedules SET enabled=0 WHERE agent_id=?`).run(id);
@@ -505,6 +509,7 @@ You are the CHIEF OF STAFF. The user talks to you directly. Your job:
    Pick each agent's computer with create_agent's "computer": "light" (default: its own sandboxed computer with a headless browser; best for web work, research and code), "desktop" (the same, plus a full desktop the user can watch; only for GUI apps, or when the user must log in or watch), or "host" (the user's real machine; only when the job needs the user's local files, apps or services).
    Agents and computers share this machine's memory. Relay runs as many as fit and queues the rest, so a few capable agents beat many.
 3. For recurring work ("every morning…", "check weekly…"), use schedule_task.
+${cloud?.enabled() ? `   ☁ CLOUD WORKER (${listAgents(false, wf.id).find((x) => x.kind === 'cloud')?.id || 'cloud-' + wf.id}): delegate_task to it to run a job on Anthropic's cloud (4 CPU, 16 GB, Chrome, full internet) instead of this machine. Use it for heavy, long or parallel self-contained work: big research sweeps, scraping, data crunching, builds. It starts fresh every time (no memory), can't see your team or the user's files, and takes a minute to start. Give complete instructions, and say which files to send back (they land in the shared folder under cloud/). You can send several jobs at once (limit ${cloud.publicState().firesPerHour}/hour). Its usage counts against the user's plan.` : ''}
 ${links.length ? `   BRIDGES: you can hand work to these other workflows' Chiefs with mcp__team__message_workflow (asynchronous; the result comes back to you like a delegated task):\n${links.map((w) => `     - ${w.id}: ${w.icon} ${w.name}`).join('\n')}\n   Use them when the work belongs to that workflow. Don't use them for things your own team can do.` : '   This workflow has no bridges to other workflows, so it works alone.'}
 4. When results come back, check them, combine them, and give the user a crisp report.
 5. Keep the team lean: use kind "oneoff" for single jobs, and retire agents that are no longer useful. Prefer model "sonnet"; use "haiku" for simple jobs, "opus" for hard reasoning, and "fable" (the most capable; automatically falls back when its allowance is used up) for the hardest work. All agents share the user's usage limits.
@@ -575,6 +580,8 @@ function pump() {
   const queued = q(`SELECT t.* FROM tasks t JOIN agents a ON a.id=t.agent_id
       WHERE t.status='queued' AND a.archived=0 ORDER BY (t.type='report') DESC, t.id`).all();
   for (const t of queued) {
+    const ag = getAgent(t.agent_id);
+    if (ag?.kind === 'cloud') { if (cloud) cloud.dispatch(ag, t); continue; }
     const can = canStartAgent();
     if (!can.ok) { capacityWhy = can.why; break; }
     capacityWhy = '';
@@ -732,6 +739,7 @@ function routeResult(agent, task, failed) {
 }
 
 function stopAgent(id) {
+  if (getAgent(id)?.kind === 'cloud') cloud?.cancelForAgent(id);
   const r = running.get(id);
   q(`UPDATE tasks SET status='cancelled', updated_at=? WHERE agent_id=? AND status='running'`).run(now(), id);
   if (r?.proc) { r.proc.kill('SIGTERM'); setTimeout(() => r.proc.exitCode === null && r.proc.kill('SIGKILL'), 4000); }
@@ -756,7 +764,7 @@ function decideApproval(id, status, answer = null) {
   if (!r || r.status !== 'pending') return r;
   q('UPDATE approvals SET status=?, answer=? WHERE id=?').run(status, answer, id);
   emit(r.agent_id, 'approval', { tool: r.tool, kind: r.kind, status, answer, input: JSON.parse(r.input) });
-  if (running.has(r.agent_id)) setStatus(r.agent_id, 'working', status === 'allowed' ? `Approved: ${r.tool}` : 'Continuing');
+  if (running.has(r.agent_id) || getAgent(r.agent_id)?.kind === 'cloud') setStatus(r.agent_id, 'working', status === 'allowed' ? `Approved: ${r.tool}` : 'Continuing');
   broadcast('approval', publicApproval(q('SELECT * FROM approvals WHERE id=?').get(id)));
   return r;
 }
@@ -782,7 +790,7 @@ function snapshot() {
     tasks: q('SELECT * FROM tasks ORDER BY id DESC LIMIT 300').all(),
     approvals: q(`SELECT * FROM approvals WHERE status='pending' ORDER BY ts`).all().map(publicApproval),
     schedules: listSchedules(),
-    workflows: listWorkflows(), bridges: listBridges(), templates: listTemplates(),
+    workflows: listWorkflows(), bridges: listBridges(), templates: listTemplates(), cloud: cloud?.publicState(),
     settings, rateLimit, capacity: capacity(), models: modelStatus(), limits: { idleMinutes: settings.idleMinutes, shared: SHARED, owner: OWNER, remoteUrl: REMOTE_URL, dataDir: DATA },
   };
 }
@@ -952,6 +960,7 @@ const routes = [
     const b = await body(req); const t = getAgent(b.agent_id);
     if (!t) return json(res, 404, { error: 'No such agent' });
     if (t.workflow_id !== caller.workflow_id) return json(res, 403, { error: 'That agent is not on your team.' });
+    if (t.kind === 'cloud') return json(res, 403, { error: 'The Cloud worker is managed by the user in Settings.' });
     if (caller.kind !== 'chief' && t.parent_id !== caller.id) return json(res, 403, { error: 'You can only retire agents you manage.' });
     retireAgent(t.id); json(res, 200, { ok: true });
   }],
@@ -976,6 +985,10 @@ const routes = [
     json(res, r ? 200 : 404, r || { error: 'not found' });
   }],
 ];
+
+cloud = createCloud({ db, q, now, kvGet, kvSet, emit, broadcast, setStatus, getAgent, getTask, pushTask, pushAgent, routeResult, createApproval,
+  listWorkflows, chiefOf, sharedDir, createAgent, listAgents, retireAgent, enqueue, REMOTE_URL });
+for (const [m, re, fn] of cloud.routes) routes.push([m, re, async (req, res) => json(res, 200, await fn(req.method === 'DELETE' ? {} : await body(req)))]);
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');

@@ -13,6 +13,7 @@
 - **Approvals:** risky actions wait for you (Allow / Always / Deny). Agents can also ask you questions.
 - **Schedules:** recurring or one-time tasks for any agent.
 - **Automatic capacity:** runs as many agents as the machine's free memory allows, and slows down when plan usage gets high.
+- **☁ Cloud workers (optional):** the Chief can send heavy, self-contained jobs to Anthropic's cloud through a Claude Code routine, with live progress, questions and results coming straight back. A setup wizard walks you through it.
 - **Model control** per agent (Haiku, Sonnet, Opus, Fable), with automatic fallback when a model's allowance runs out.
 - **Mobile-friendly UI:** bottom tabs, bottom sheets, pinch-zoom flow, and compact approvals.
 
@@ -48,6 +49,17 @@ Relay only answers to the Tailscale login that owns the machine. Override this w
 
 Agents (or you) can switch a computer between light and desktop at any time; files and browser logins carry over. Computers boot on an agent's first browser or desktop action and sleep when idle. Each workflow's shared folder (`workspaces/_shared…` on the host) is mounted at `/shared`.
 
+## ☁ Cloud workers (optional)
+Let the Chief hand heavy jobs (big research sweeps, scraping, data crunching, builds) to Anthropic's cloud instead of your machine. Each job gets a fresh cloud machine (4 CPU, 16 GB, Chrome).
+
+- **Requires** a Claude plan with routines: **Pro, Max, Ultra, Team or Enterprise**. Cloud jobs count against that plan's usage. There's no separate machine charge.
+- **Setup** takes about 5 minutes, once: **Settings → ☁ Cloud workers → Set up**. The wizard:
+  1. opens a small public **inbox** (Tailscale Funnel on port 10000, or any HTTPS tunnel to `127.0.0.1:4790`). It only accepts progress, questions and results for jobs Relay sent, each with its own secret. The dashboard stays private.
+  2. walks you through creating a **routine** on claude.ai with an **API trigger**. Creating the token is the one step only you can do.
+  3. sends a live **test job** to confirm the round trip.
+- **How it works:** a ☁ *Cloud worker* joins every workflow. The Chief delegates to it like any teammate. Relay fires the routine with the task plus a reporting protocol, and the cloud session reports progress, asks questions (answered in Relay's approvals tray) and sends its result and files back. Files land in the workflow's shared folder under `cloud/`.
+- **Limits:** 30 jobs an hour per routine. Cloud jobs start fresh every time and can't see your files. Anthropic's routines API is experimental and may change.
+
 ## Configuration
 Most settings are in the dashboard (⚙). Environment variables: `PORT` (4777), `HOST` (127.0.0.1), `MAX_AGENTS` (30), `CLAUDE_BIN` (claude), `RELAY_OWNER`, `PUBLIC_URL`.
 
@@ -58,12 +70,14 @@ Relay drives the Claude Code CLI using whatever authentication that CLI has. Use
 ```bash
 npm run test:ui       # dashboard on desktop, tablet and phone sizes (no AI usage)
 npm run test:agents   # real agents on Haiku: light computers, workflows, bridges (small usage)
+npm run test:cloud    # cloud workers against a local mock of the routines API (no usage)
 ```
-Both need Relay running. Screenshots land in `tests/output/`.
+All need Relay running. For `test:cloud`, start Relay with `RELAY_CLOUD_API=http://127.0.0.1:4799`. Screenshots land in `tests/output/`.
 
 ## Layout
 ```
-server.js            orchestrator: agents, tasks, approvals, schedules, computers, HTTP + SSE
+server.js            orchestrator: agents, tasks, approvals, schedules, computers, workflows, HTTP + SSE
+cloud.js             optional cloud workers: routine firing, public job inbox, setup API
 mcp-team.js          MCP server giving agents team tools (create, delegate, ask, schedule)
 mcp-workstation.js   MCP server giving agents control of their computer (shell, files, screen, input)
 public/              dashboard (vanilla JS, no build step)

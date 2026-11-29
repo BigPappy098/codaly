@@ -3,6 +3,7 @@
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const store = { get(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} } };
 const mqMobile = matchMedia('(max-width: 760px)'), mqMid = matchMedia('(max-width: 1100px)');
 const isMobile = () => mqMobile.matches;
@@ -25,9 +26,10 @@ const chiefId = (wf = S.wf) => [...S.agents.values()].find((a) => a.kind === 'ch
 const isChief = (a) => a?.kind === 'chief';
 const MODELS = [['haiku', 'Haiku', 'Fastest, lightest on usage'], ['sonnet', 'Sonnet', 'Balanced: the default'], ['opus', 'Opus', 'Strong reasoning, uses more'], ['fable', 'Fable', 'Most capable. Falls back automatically when its allowance runs out']];
 const modelLabel = (a) => (a.model === 'fable' && a.effective_model && a.effective_model !== 'fable' ? `fable→${a.effective_model}` : a.model);
-const computerOf = (a) => (a.workstation === 'host' ? 'host' : a.ws_mode === 'desktop' ? 'desktop' : 'light');
+const computerOf = (a) => (a.kind === 'cloud' ? 'cloud' : a.workstation === 'host' ? 'host' : a.ws_mode === 'desktop' ? 'desktop' : 'light');
+const isCloud = (a) => a?.kind === 'cloud';
 const COMPUTERS = [['light', '◫ Light'], ['desktop', '▣ Desktop'], ['host', '⌂ This machine']];
-const computerLabel = (a) => ({ host: '⌂ this machine', desktop: '▣ desktop computer', light: '◫ light computer' })[computerOf(a)];
+const computerLabel = (a) => ({ host: '⌂ this machine', desktop: '▣ desktop computer', light: '◫ light computer', cloud: '☁ Anthropic cloud' })[computerOf(a)];
 const nameOf = (id) => (id === 'user' ? 'You' : id === 'scheduler' ? '⏰ Schedule' : S.agents.get(id)?.name || id);
 const ago = (ts) => { const s = (Date.now() - ts) / 1000; return s < 45 ? 'just now' : s < 3600 ? `${Math.round(s / 60)}m ago` : s < 86400 ? `${Math.round(s / 3600)}h ago` : `${Math.round(s / 86400)}d ago`; };
 const liveAll = () => [...S.agents.values()].filter((a) => !a.archived);
@@ -78,7 +80,7 @@ async function load() {
   S.tasks = new Map(st.tasks.map((t) => [t.id, t]));
   S.approvals = new Map(st.approvals.map((a) => [a.id, a]));
   Object.assign(S, { settings: st.settings, rateLimit: st.rateLimit, capacity: st.capacity, models: st.models, limits: st.limits || {}, schedules: st.schedules || [],
-    workflows: st.workflows || [], bridges: st.bridges || [], templates: st.templates || [] });
+    workflows: st.workflows || [], bridges: st.bridges || [], templates: st.templates || [], cloud: st.cloud || null });
   const qp0 = new URLSearchParams(location.search);
   if (qp0.get('wf')) S.wf = qp0.get('wf');
   if (!wfById(S.wf)) S.wf = 'main';
@@ -111,6 +113,7 @@ function connect() {
     if (!wfById(S.wf)) switchWorkflow('main'); else { renderWfTabs(); renderGraph(); autoFrame(); }
     if ($('#dlg-wf').open && $('#dlg-wf').dataset.kind === 'menu') wfMenu(S.wf);
   });
+  es.addEventListener('cloud', (e) => { S.cloud = JSON.parse(e.data); if ($('#settings').classList.contains('open') && !$('#settings').contains(document.activeElement)) renderSettings(); if ($('#dlg-wf').open && $('#dlg-wf').dataset.kind === 'cloud') renderWizard(); });
   es.addEventListener('templates', (e) => { S.templates = JSON.parse(e.data); if ($('#settings').classList.contains('open')) renderSettings(); });
   es.addEventListener('approval', (e) => {
     const a = JSON.parse(e.data);
@@ -259,13 +262,13 @@ function nodeHTML(a) {
   const queued = [...S.tasks.values()].filter((t) => t.agent_id === a.id && t.status === 'queued').length;
   const status = a.archived ? 'retired' : a.status;
   const act = a.activity || (a.archived ? '' : a.status === 'idle' ? 'ready' : '');
-  const ws = a.workstation === 'host' ? '<span class="wsd host" title="Works on this machine">⌂</span>'
+  const ws = isCloud(a) ? '<span class="wsd cloud" title="Runs on Anthropic\'s cloud">☁</span>' : a.workstation === 'host' ? '<span class="wsd host" title="Works on this machine">⌂</span>'
     : `<span class="wsd ${a.ws_status}" title="${a.ws_mode === 'desktop' ? 'Desktop' : 'Light'} computer: ${({ running: 'awake', booting: 'booting', sleeping: 'asleep', none: 'not created yet' })[a.ws_status] || ''}">${a.ws_mode === 'desktop' ? '▣' : '◫'}</span>`;
   const screen = a.ws_status === 'running' && !a.archived ? `<div class="screen"><img data-screen="${esc(a.id)}" alt="" ${S.screens[a.id] ? `src="${S.screens[a.id]}"` : ''}><span class="live">● LIVE</span></div>` : '';
   return `<div class="card"><div class="in">
     <div class="nh"><div class="av" style="--h:${hue(a)}">${esc(a.icon)}</div>
       <div class="meta"><div class="name">${esc(a.name)}</div><div class="role">${esc(a.role)}</div></div>
-      <div class="badges"><span class="badge kind-${a.kind}">${a.kind === 'oneoff' ? 'one-off' : a.kind}</span><span class="badge ${a.model === 'fable' ? 'fable' : ''}">${esc(modelLabel(a))}</span></div></div>
+      <div class="badges"><span class="badge kind-${a.kind}">${a.kind === 'oneoff' ? 'one-off' : a.kind}</span><span class="badge ${a.model === 'fable' ? 'fable' : ''}">${isCloud(a) ? 'routine' : esc(modelLabel(a))}</span></div></div>
     <div class="nstat"><span class="d"></span><span class="s">${status === 'waiting' ? 'needs you' : status}</span><span class="a">${esc(act)}</span>${ws}</div>
     ${screen}</div></div>
     ${queued ? `<span class="qbadge" title="${queued} queued">${queued}</span>` : ''}${a.archived ? '' : `<button class="add" title="Add an agent under ${esc(a.name)}" aria-label="Add agent">+</button>`}`;
@@ -568,7 +571,7 @@ function renderStrip() {
 $('#strip').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) selectAgent(b.dataset.id); });
 function renderChatHead() {
   const a = S.agents.get(S.selected); if (!a) return;
-  $('#chat-who').innerHTML = `<div class="av" style="--h:${hue(a)}">${esc(a.icon)}</div><div class="meta"><b>${esc(a.name)} ${a.archived ? '' : `<button class="model-pill ${a.model === 'fable' ? 'fable' : ''}" id="model-pill" title="Change model">${esc(modelLabel(a))} ▾</button>`}</b><small>${a.archived ? 'retired' : busy(a) ? esc(a.activity || 'working…') : esc(a.role)}</small></div>`;
+  $('#chat-who').innerHTML = `<div class="av" style="--h:${hue(a)}">${esc(a.icon)}</div><div class="meta"><b>${esc(a.name)} ${a.archived || isCloud(a) ? '' : `<button class="model-pill ${a.model === 'fable' ? 'fable' : ''}" id="model-pill" title="Change model">${esc(modelLabel(a))} ▾</button>`}</b><small>${a.archived ? 'retired' : busy(a) ? esc(a.activity || 'working…') : esc(a.role)}</small></div>`;
   const m = $('#msg');
   m.placeholder = a.archived ? 'This agent is retired' : isChief(a) ? `Tell the ${S.wf === 'main' ? '' : `${wfById(S.wf)?.name} `}Chief what you need…` : `Give ${a.name} a task directly…`;
   m.disabled = !!a.archived;
@@ -626,6 +629,7 @@ function appendEvent(ev, isLive) {
       case 'report_in': { const m = /\[Result from [^(]+\(([^)]+)\)/.exec(d.text); html = `<div class="card-ev done"><div class="t">↩ Result from ${m ? peer(m[1]) : 'teammate'}</div><div class="b">${esc(d.text.replace(/^\[[^\]]*\]\n?/, ''))}</div></div>`; break; }
       case 'delegate': { const a = S.agents.get(d.to); html = `<div class="card-ev" style="--h:${hue(a)}"><div class="t">→ Delegated #${d.task} to ${peer(d.to)}</div><div class="b">${esc(d.text)}</div></div>`; break; }
       case 'spawn': html = `<div class="chip ok"><b>✦ created</b><span>${esc(S.agents.get(d.child)?.icon || '')} ${esc(d.name)} · ${d.workstation === 'host' ? '⌂ this machine' : '▣ own computer'}${d.by === 'user' ? ' (by you)' : ''}</span></div>`; break;
+      case 'cloud': html = `<div class="chip ok"><b>☁ cloud session started</b><span>${d.url ? `<a href="${esc(d.url)}" target="_blank" rel="noopener">watch it on claude.ai ↗</a>` : ''}</span></div>`; break;
       case 'schedule': html = `<div class="chip ok"><b>⏰ scheduled</b><span>${esc(nameOf(d.agent))} · ${esc(d.label)} · ${esc(d.task)}</span></div>`; break;
       case 'approval': html = `<div class="chip ${/allow|answer/.test(d.status) ? 'ok' : 'err'}"><b>${d.kind === 'question' ? 'answer' : esc(String(d.tool).replace(/^mcp__/, ''))}</b><span>${esc(d.status)}${d.answer ? ` · ${esc(d.answer)}` : ''}</span></div>`; break;
       case 'done': html = `<div class="divider">✓ task #${d.task} complete · ${ago(ev.ts)}</div>`; break;
@@ -708,6 +712,14 @@ function renderPanel(force) {
   if (!$('.hero-actions', $('#agent-head')).children.length) $('.hero-actions', $('#agent-head')).remove();
   const ov = $('#tab-overview');
   if (!force && ov.contains(document.activeElement)) return renderComputer();
+  if (isCloud(a)) {
+    const jobs = [...S.tasks.values()].filter((t) => t.agent_id === a.id);
+    ov.innerHTML = `<div class="hostbox" style="margin-top:0;border-color:#38e0ff44;background:#38e0ff0d"><b>☁ Runs on Anthropic's cloud</b>
+      <p>The Chief sends heavy, self-contained jobs here. Each job starts a fresh cloud session (4 CPU, 16 GB, Chrome) through your claude.ai routine, so nothing runs on this machine. Progress, questions and results come straight back to Relay. Usage counts against your Claude plan.</p></div>
+      <div class="kv"><span>jobs</span><b>${jobs.filter((t) => t.status === 'running').length} running · ${jobs.filter((t) => t.status === 'done').length} done</b><span>this hour</span><b>${S.cloud?.firesLastHour ?? 0} / ${S.cloud?.firesPerHour ?? 30}</b><span>routine</span><b>${esc(S.cloud?.routineId || '—')}</b></div>
+      <div class="row-actions"><button class="btn sm" data-act="cloud-settings">☁ Cloud settings</button><a class="btn sm" href="https://claude.ai/code/routines" target="_blank" rel="noopener" style="text-decoration:none">Routines on claude.ai ↗</a></div>`;
+    return renderComputer();
+  }
   const parents = live().filter((x) => x.id !== a.id);
   const mine = [...S.tasks.values()].filter((t) => t.agent_id === a.id);
   const saved = (k) => `<b class="saved" data-saved="${k}">saved ✓</b>`;
@@ -764,6 +776,7 @@ $('#agent-panel').addEventListener('click', async (e) => {
   }
   const act = e.target.closest('[data-act]')?.dataset.act; if (!act) return;
   if (act === 'close') return closePanel();
+  if (act === 'cloud-settings') { closePanel(); openSettings(); setTimeout(() => $('#cloud-section')?.scrollIntoView({ behavior: 'smooth' }), 300); return; }
   if (act === 'message') { closePanel(); setView('chat'); setTimeout(() => $('#msg').focus(), 250); return; }
   if (act === 'retire' && !confirm(`Retire ${a.name}? Its queued tasks are cancelled${a.workstation === 'isolated' ? ' and its computer is deleted' : ''}.`)) return;
   try {
@@ -782,6 +795,7 @@ function renderComputer(force) {
   const a = S.agents.get(S.selected); const host = $('#tab-computer'); if (!a || S.tab !== 'computer') return;
   const key = `${a.id}|${a.workstation}|${a.ws_mode}|${a.ws_status}|${S.viewOnly}|${a.archived}`;
   if (!force && host.dataset.key === key) return; host.dataset.key = key;
+  if (isCloud(a)) { host.innerHTML = '<div class="hostbox" style="margin-top:0"><b>☁ No local computer</b><p>Cloud jobs run on Anthropic\'s machines. Open a job\'s session link in the chat to watch it live on claude.ai.</p></div>'; return; }
   const isolated = a.workstation === 'isolated'; const light = a.ws_mode !== 'desktop';
   const label = { running: 'Awake', booting: 'Booting…', sleeping: 'Asleep', none: 'Not created yet' }[a.ws_status] || '';
   let view = '';
@@ -930,6 +944,12 @@ function renderSettings() {
       ${range('throttle5h', 'One at a time above (5-hour)', 10, 100, 1, 'pct')}
       ${range('throttleWeek', 'One at a time above (weekly)', 10, 100, 1, 'pct', 'At 100% this never kicks in.')}
     </section>
+    <section id="cloud-section"><h3>☁ Cloud workers <em>optional</em></h3>
+      ${S.cloud?.enabled ? `<div class="kv"><span>status</span><b style="color:var(--mint)">Connected${S.cloud.lastTest?.ok === false ? ' · last test failed' : ''}</b><span>routine</span><b>${esc(S.cloud.routineId)}</b><span>token</span><b>${esc(S.cloud.tokenHint)}</b><span>inbox</span><b>${esc(S.cloud.publicUrl)}</b><span>this hour</span><b>${S.cloud.firesLastHour} / ${S.cloud.firesPerHour} jobs</b></div>
+        <div class="row-actions"><button class="btn sm" data-act="cloud-wizard">Edit setup</button><button class="btn sm" data-act="cloud-test">Run test</button><button class="btn danger sm" data-act="cloud-off">Disconnect</button></div>`
+      : `<p class="note" style="margin-top:2px">Let the Chief send heavy jobs to Anthropic's cloud instead of this machine. Needs a Claude plan with routines (Pro, Max, Ultra, Team or Enterprise) and about 5 minutes of one-time setup.</p>
+        <div class="row-actions"><button class="btn primary sm" data-act="cloud-wizard">☁ Set up cloud workers</button></div>`}
+    </section>
     <section><h3>❖ Templates</h3>
       ${userTpls.length ? `<div class="tpl-grid">${userTpls.map((t) => `<div class="tpl"><span class="ti">${esc(t.icon)}</span><b>${esc(t.name)}</b><p>${esc(t.description || `${t.agents.length} agents`)}</p><div class="tm-icons">${t.agents.map((x) => esc(x.icon)).join('')}</div><button class="del" data-del-tpl="${esc(t.id)}" title="Delete template">✕</button></div>`).join('')}</div>` : '<p class="note">No saved templates yet. Open a workflow\'s ⋯ menu and choose “Save as template”.</p>'}
     </section>
@@ -961,6 +981,10 @@ $('#settings').addEventListener('click', async (e) => {
     } catch (err) { toast(err.message, true); }
     return;
   }
+  const ca = e.target.closest('[data-act^="cloud-"]')?.dataset.act;
+  if (ca === 'cloud-wizard') { closeSettings(); return openWizard(S.cloud?.enabled ? 3 : 0); }
+  if (ca === 'cloud-test') { try { const { task } = await api('/api/cloud/test', { method: 'POST', body: {} }); toast(`Test job #${task} sent to the cloud`); } catch (err) { toast(err.message, true); } return; }
+  if (ca === 'cloud-off') { if (confirm('Disconnect cloud workers? The ☁ Cloud worker leaves every workflow. Your routine on claude.ai is not changed.')) { await api('/api/cloud/config', { method: 'DELETE' }); toast('Cloud workers disconnected'); } return; }
   const dt = e.target.closest('[data-del-tpl]');
   if (dt) { if (confirm('Delete this template? Workflows made from it are not affected.')) await api(`/api/templates/${dt.dataset.delTpl}`, { method: 'DELETE' }); return; }
   const act = e.target.closest('[data-act]')?.dataset.act;
@@ -1100,6 +1124,92 @@ dlgWf.addEventListener('click', async (e) => {
   } catch (err) { toast(err.message, true); }
 });
 $('#add-bridge').onclick = () => wfMenu(S.wf);
+
+// ═════════════════════════ cloud setup wizard ═════════════════════════
+const WZ = { step: 0, inbox: null, funnel: null, saving: false, err: '' };
+function openWizard(step = 0) { WZ.step = step; WZ.err = ''; WZ.inbox = null; WZ.funnel = null; openWfDialog('cloud', ''); renderWizard(); if (step === 1) checkInbox(); }
+const copyBtn = (text, label = 'Copy') => `<button class="btn sm" data-copy="${esc(text)}">${label}</button>`;
+function renderWizard() {
+  // keep anything the user already typed across redraws
+  const keep = Object.fromEntries(['wz-url', 'wz-routine', 'wz-token'].map((id) => [id, $(`#${id}`)?.value]).filter(([, v]) => v !== undefined));
+  renderWizardInner();
+  for (const [id, v] of Object.entries(keep)) { const el = $(`#${id}`); if (el && v) el.value = v; }
+}
+function renderWizardInner() {
+  const c = S.cloud || {}; const steps = ['About', 'Inbox', 'Routine', 'Connect'];
+  const bar = `<div class="wz-steps">${steps.map((s, i) => `<span class="${i === WZ.step ? 'on' : i < WZ.step ? 'done' : ''}">${i < WZ.step ? '✓' : i + 1} ${s}</span>`).join('')}</div>`;
+  let body = '';
+  if (WZ.step === 0) body = `
+    <p class="lead">Let the Chief hand <b>heavy, self-contained jobs</b> to Anthropic's cloud: big research sweeps, scraping, data crunching, builds. Each job gets a fresh cloud machine (4 CPU, 16 GB, Chrome), so nothing runs on this computer, and progress, questions and results come straight back to Relay.</p>
+    <div class="wz-box"><b>This is optional.</b> Relay works fully without it. Agents normally run on this machine.</div>
+    <h4>You'll need</h4>
+    <ul class="wz-list">
+      <li><b>A Claude plan with routines:</b> Pro, Max, Ultra, Team or Enterprise. Cloud jobs use the same plan usage as everything else; there's no extra charge per machine.</li>
+      <li><b>A public inbox address</b> so results can come back. Relay can set this up with Tailscale Funnel (next step). Only per-job, secret-protected endpoints are exposed; your dashboard stays private.</li>
+      <li><b>About 5 minutes,</b> once.</li>
+    </ul>
+    <h4>Good to know</h4>
+    <ul class="wz-list"><li>Up to ${c.firesPerHour || 30} jobs an hour per routine.</li><li>Cloud jobs start fresh every time (no memory), and can't see your files or your team.</li><li>The routines API is new and experimental, so Anthropic may change it.</li></ul>`;
+  if (WZ.step === 1) body = `
+    <p class="lead">Cloud jobs report back to a small inbox Relay runs on port ${c.inboxPort || 4790}. It only accepts progress, questions and results for jobs Relay sent, each protected by its own secret. Everything else gets a 404.</p>
+    <label class="f"><span>Public inbox address</span><input id="wz-url" value="${esc(c.publicUrl || c.suggestedUrl || '')}" placeholder="https://your-machine.your-tailnet.ts.net:${c.funnelPort || 10000}"></label>
+    <div class="row-actions"><button class="btn primary sm" data-wz="funnel">Turn on with Tailscale Funnel</button><button class="btn sm" data-wz="check">Check address</button></div>
+    ${WZ.funnel && !WZ.funnel.ok ? `<div class="wz-box warn">${WZ.funnel.needsSudo ? 'Relay needs admin rights for this one command. Run it in a terminal on this machine, then press <b>Check address</b>:' : `Couldn't turn on Funnel: ${esc(WZ.funnel.error)}. You can run it yourself:`}<div class="wz-code"><code>${esc(c.funnelCommand || '')}</code>${copyBtn(c.funnelCommand || '')}</div></div>` : ''}
+    <div class="wz-status ${WZ.inbox?.ok ? 'ok' : WZ.inbox ? 'bad' : ''}">${WZ.inbox === 'checking' ? 'Checking…' : WZ.inbox?.ok ? '✓ The inbox answers at this address. The test job in the last step confirms the cloud can reach it.' : WZ.inbox ? `✕ ${esc(WZ.inbox.error)}` : 'Not checked yet.'}</div>
+    <p class="note">Not using Tailscale? Any HTTPS tunnel to <code>127.0.0.1:${c.inboxPort || 4790}</code> works (for example a Cloudflare Tunnel). Paste its address above.</p>`;
+  if (WZ.step === 2) body = `
+    <p class="lead">Now create the routine that runs your cloud jobs. This part happens on claude.ai, because only you can create the API token.</p>
+    <ol class="wz-steps-list">
+      <li>Open <a href="https://claude.ai/code/routines" target="_blank" rel="noopener"><b>claude.ai/code/routines ↗</b></a> and choose <b>New routine</b>. Name it <b>Relay cloud worker</b>.</li>
+      <li>Paste this as its prompt:<div class="wz-code tall"><code>${esc(c.prompt || '')}</code>${copyBtn(c.prompt || '')}</div></li>
+      <li><b>Repository:</b> pick any repo you own. It's only used as a workspace and won't be changed. An empty private repo is ideal.</li>
+      <li><b>Environment → network access: Full</b>, so jobs can browse the web and reach your inbox.</li>
+      <li><b>Connectors: remove them all.</b> Cloud jobs browse the open web, so keeping your email and other accounts out of reach protects you.</li>
+      <li>Leave the schedule off. Choose <b>Add another trigger → API → Generate token</b>. Copy the token right away (it's shown once), and copy the routine's address from your browser.</li>
+    </ol>`;
+  if (WZ.step === 3) body = `
+    <p class="lead">Paste what you copied, and Relay will send a tiny test job to make sure everything connects.</p>
+    <label class="f"><span>Routine address or ID</span><input id="wz-routine" value="${esc(c.routineId || '')}" placeholder="https://claude.ai/code/routines/trig_…  or  trig_…" autocomplete="off"></label>
+    <label class="f"><span>API token ${c.hasToken ? `<em>saved (${esc(c.tokenHint)}), leave empty to keep</em>` : ''}</span><input id="wz-token" type="password" placeholder="sk-ant-oat01-…" autocomplete="off"></label>
+    <p class="note">The token is stored only on this machine and is never shown again in the dashboard.</p>
+    ${WZ.err ? `<div class="wz-status bad">✕ ${esc(WZ.err)}</div>` : ''}
+    ${c.lastTest ? `<div class="wz-status ${c.lastTest.ok ? 'ok' : c.lastTest.ok === false ? 'bad' : ''}">${c.lastTest.ok ? `✓ Connected. The test job came back in ${Math.max(1, Math.round((c.lastTest.done - c.lastTest.at) / 1000))}s.` : c.lastTest.ok === false ? `✕ Test failed: ${esc(c.lastTest.msg || '')}` : '<span class="spin"></span> Test job running in the cloud… (usually under a minute)'}</div>` : ''}`;
+  const foot = `<div class="dlg-foot">
+    ${WZ.step > 0 ? '<button class="btn ghost-btn" data-wz="back">Back</button>' : '<button class="btn ghost-btn" data-close>Not now</button>'}
+    ${WZ.step === 0 ? '<button class="btn primary" data-wz="next">Start setup →</button>' : ''}
+    ${WZ.step === 1 ? `<button class="btn primary" data-wz="next" ${WZ.inbox?.ok ? '' : 'disabled'}>Next →</button>` : ''}
+    ${WZ.step === 2 ? '<button class="btn primary" data-wz="next">I have the token →</button>' : ''}
+    ${WZ.step === 3 ? (c.lastTest?.ok && c.enabled ? '<button class="btn primary" data-close>Done</button>' : `<button class="btn primary" data-wz="save" ${WZ.saving ? 'disabled' : ''}>${WZ.saving ? 'Saving…' : 'Save and test'}</button>`) : ''}</div>`;
+  $('#dlg-wf-body').innerHTML = `<div class="dlg-head"><div><h2>☁ Cloud workers</h2><p>Optional · needs Claude Pro, Max, Ultra, Team or Enterprise</p></div><button class="icon-btn" data-close aria-label="Close">✕</button></div>${bar}<div class="wz-body">${body}</div>${foot}`;
+}
+async function checkInbox() {
+  WZ.inbox = 'checking'; renderWizard();
+  const url = $('#wz-url')?.value.trim() || S.cloud?.publicUrl;
+  try { WZ.inbox = await api('/api/cloud/check', { method: 'POST', body: { publicUrl: url } }); if (WZ.inbox.ok) await api('/api/cloud/config', { method: 'POST', body: { publicUrl: url } }); }
+  catch (e) { WZ.inbox = { ok: false, error: e.message }; }
+  renderWizard();
+}
+dlgWf.addEventListener('click', async (e) => {
+  if (dlgWf.dataset.kind !== 'cloud') return;
+  const cp = e.target.closest('[data-copy]');
+  if (cp) { try { await navigator.clipboard.writeText(cp.dataset.copy); cp.textContent = 'Copied ✓'; setTimeout(() => (cp.textContent = 'Copy'), 1500); } catch { toast('Copy failed: select the text instead', true); } return; }
+  const a = e.target.closest('[data-wz]')?.dataset.wz; if (!a) return;
+  if (a === 'next') { WZ.step++; renderWizard(); if (WZ.step === 1) checkInbox(); return; }
+  if (a === 'back') { WZ.step--; renderWizard(); return; }
+  if (a === 'check') return checkInbox();
+  if (a === 'funnel') { WZ.funnel = await api('/api/cloud/funnel', { method: 'POST', body: {} }).catch((err) => ({ ok: false, error: err.message })); if (WZ.funnel.ok) await sleep(1500); return checkInbox(); }
+  if (a === 'save') {
+    const routine = $('#wz-routine').value.trim(), token = $('#wz-token').value.trim();
+    WZ.err = ''; WZ.saving = true; renderWizard();
+    try {
+      if (!routine) throw new Error('Paste the routine address or ID.');
+      if (!token && !S.cloud?.hasToken) throw new Error('Paste the API token.');
+      S.cloud = await api('/api/cloud/config', { method: 'POST', body: { routine, ...(token ? { token } : {}) } });
+      await api('/api/cloud/test', { method: 'POST', body: {} });
+    } catch (err) { WZ.err = err.message; }
+    WZ.saving = false; renderWizard();
+  }
+});
 
 // ═════════════════════════ boot ═════════════════════════
 setView(isMobile() ? store.get('relay.view', 'chat') : 'chat');
