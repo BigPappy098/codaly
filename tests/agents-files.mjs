@@ -17,6 +17,13 @@ try {
   const ld = (await events(lead.id)).filter((e) => e.kind === 'files').flatMap((e) => e.data.files.map((f) => f.kind));
   check('Maker shared all four files', ['markdown', 'table', 'html', 'image'].every((k) => mk.includes(k)), mk.join(','));
   check('the cards reached the Lead\'s chat', ['markdown', 'table', 'html', 'image'].every((k) => ld.includes(k)), ld.join(','));
+  const rels = (await events(lead.id)).filter((e) => e.kind === 'files').flatMap((e) => e.data.files.map((f) => f.rel));
+  check('no duplicate file cards in the Lead\'s chat', rels.length === new Set(rels).size, `${rels.length} cards, ${new Set(rels).size} unique`);
+  const st2 = await state();
+  const report = st2.tasks.find((t) => t.agent_id === lead.id && t.type === 'report');
+  check('the result tells the Lead where the files are', /📎 Files .*→ \//.test(report?.body || ''), (report?.body || '').split('📎')[1]?.slice(0, 120));
+  const evAll = [...await events(lead.id), ...await events(maker.id)];
+  check('no approval prompts needed', !evAll.some((e) => e.kind === 'approval'), evAll.filter((e) => e.kind === 'approval').map((e) => e.data.tool).join(','));
 
   const browser = await launch(); const errors = [];
   for (const [w, h, tag, mobile] of [[1440, 900, 'desk', false], [390, 844, 'phone', true]]) {

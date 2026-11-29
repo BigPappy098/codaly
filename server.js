@@ -505,6 +505,8 @@ ${computer}
 TEAM TOOLS (mcp__team__*): list_agents, create_agent, delegate_task, ask_user, share_file, retire_agent, schedule_task, list_schedules, cancel_schedule.
 - delegate_task is asynchronous. The result arrives later as a new message starting with "[Result from ...]". After delegating, end your turn instead of waiting.
 - Other agents cannot see your conversation, so write self-contained task instructions. Put files to hand over in the shared folder.
+- The shared folder has a different path depending on the agent's computer: agents on light/desktop computers see it as /shared, cloud workers can't see it at all (they send files back instead), and agents on the host see it as ${SHARED}. When you tell an agent where to save or read a file, use the path for ITS computer (e.g. "save it to /shared/report.md" for a light agent).
+- Files your teammates share already appear in the user's chat. Don't share them again; just refer to them.
 - ALWAYS use ask_user before spending money, buying, paying, sending messages or emails as the user, posting publicly, deleting important data, or entering passwords or payment details. If a site needs the user to log in, ask_user and tell them to log in by taking control of your screen in the dashboard.
 - When you produce a deliverable FILE (report, spreadsheet, image, PDF, web page, code), call share_file with its path so it appears as a card in the user's chat. Don't make the user go looking for it.
 - If an action is denied, adapt instead of retrying the same thing.
@@ -647,7 +649,8 @@ async function startRun(agent, task) {
     disallowed = ['Bash', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Read', 'Glob', 'Grep'];
   } else {
     if (HOST_CHROME) mcp.mcpServers.browser = { type: 'stdio', command: process.execPath, args: [PW_MCP, '--headless', '--executable-path', HOST_CHROME, '--user-data-dir', path.join(cwd, '.browser'), '--output-dir', path.join(cwd, 'browser-output')] };
-    allowed.push('mcp__browser', `Read(/${cwd}/**)`, `Read(/${sharedDir(agent.workflow_id)}/**)`);
+    allowed.push('mcp__browser', `Read(/${cwd}/**)`, `Read(/${sharedDir(agent.workflow_id)}/**)`,
+      `Edit(/${cwd}/**)`, `Edit(/${sharedDir(agent.workflow_id)}/**)`); // writing their own files needs no approval
     if (agent.autonomy === 'trusted') allowed.push('Read', 'Glob', 'Grep', 'Edit', 'Write', 'Bash', 'NotebookEdit');
   }
   allowed.push(...JSON.parse(agent.allowed_tools || '[]'));
@@ -750,14 +753,17 @@ function attachFiles(agent, task, files) {
     .filter((f) => f.size > 0 || fs.existsSync(path.join(root, f.rel)));
   if (!list.length) return [];
   if (task) { const prev = JSON.parse(getTask(task.id)?.files || '[]'); q('UPDATE tasks SET files=? WHERE id=?').run(JSON.stringify([...prev, ...list]), task.id); }
+  // each chat shows a given file once, even if it's re-shared further up the chain
+  const announced = (id) => new Set(q("SELECT data FROM events WHERE agent_id=? AND kind='files'").all(id).flatMap((e) => JSON.parse(e.data).files.map((f) => f.rel)));
+  const emitNew = (id) => { const have = announced(id); const fresh = list.filter((f) => !have.has(f.rel)); if (fresh.length) emit(id, 'files', { ...payload, files: fresh }); };
   const payload = { wf, files: list, from: agent.id, task: task?.id };
-  emit(agent.id, 'files', payload);
+  emitNew(agent.id);
   // walk up: whoever delegated this task, and whoever delegated theirs, … up to the agent the user talked to
   const seen = new Set([agent.id]); let t = task;
   for (let hops = 0; t && hops < 12; hops++) {
     const boss = getAgent(t.from_id);
     if (!boss || seen.has(boss.id)) break;
-    seen.add(boss.id); emit(boss.id, 'files', payload);
+    seen.add(boss.id); emitNew(boss.id);
     t = t.parent_task ? getTask(t.parent_task) : null;
   }
   return list;
@@ -789,6 +795,12 @@ async function collectFile(agent, p, taskId) {
   return { rel: path.relative(root, dest), name: path.basename(dest) };
 }
 
+// "📎 Files" note for a result, with the path the receiving agent can actually open
+function filesNote(task, reader) {
+  const files = JSON.parse(getTask(task.id)?.files || '[]'); if (!files.length) return '';
+  const base = reader?.workstation === 'isolated' ? '/shared' : sharedDir(reader?.workflow_id || 'main');
+  return `\n\n📎 Files (already shown to the user in chat; don't re-share them): ${files.map((f) => `${f.name} → ${base}/${f.rel}`).join(', ')}`;
+}
 function routeResult(agent, task, failed) {
   if (task.type !== 'task') return;
   const boss = getAgent(task.from_id);
@@ -796,7 +808,7 @@ function routeResult(agent, task, failed) {
   try {
     enqueue({ agent_id: boss.id, from_id: agent.id, type: 'report', parent_task: task.id, depth: task.depth,
       title: `Result: ${task.title}`,
-      body: `[Result from ${agent.name} (${agent.id}) for task #${task.id} "${task.title}"${failed ? ' — FAILED' : ''}]\n${task.result}` });
+      body: `[Result from ${agent.name} (${agent.id}) for task #${task.id} "${task.title}"${failed ? ' — FAILED' : ''}]\n${task.result}${filesNote(task, boss)}` });
   } catch (e) { emit(agent.id, 'tool_error', { text: `Could not report back: ${e.message}` }); }
 }
 
