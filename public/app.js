@@ -1145,19 +1145,20 @@ function renderWizardInner() {
     <h4>You'll need</h4>
     <ul class="wz-list">
       <li><b>A Claude plan with routines:</b> Pro, Max, Ultra, Team or Enterprise. Cloud jobs use the same plan usage as everything else; there's no extra charge per machine.</li>
-      <li><b>A public inbox address</b> so results can come back. Relay can set this up with Tailscale Funnel (next step). Only per-job, secret-protected endpoints are exposed; your dashboard stays private.</li>
+      <li><b>A public inbox address on port 443</b> so results can come back. Relay can set this up with Tailscale Funnel (next step), if nothing else uses port 443 on your Tailscale address. Only per-job, secret-protected endpoints are exposed; your dashboard stays private.</li>
       <li><b>About 5 minutes,</b> once.</li>
     </ul>
     <h4>Good to know</h4>
     <ul class="wz-list"><li>Up to ${c.firesPerHour || 30} jobs an hour per routine.</li><li>Cloud jobs start fresh every time (no memory), and can't see your files or your team.</li><li>The routines API is new and experimental, so Anthropic may change it.</li></ul>`;
   if (WZ.step === 1) body = `
     <p class="lead">Cloud jobs report back to a small inbox Relay runs on port ${c.inboxPort || 4790}. It only accepts progress, questions and results for jobs Relay sent, each protected by its own secret. Everything else gets a 404.</p>
-    <label class="f"><span>Public inbox address</span><input id="wz-url" value="${esc(c.publicUrl || c.suggestedUrl || '')}" placeholder="https://your-machine.your-tailnet.ts.net:${c.funnelPort || 10000}"></label>
+    <label class="f"><span>Public inbox address</span><input id="wz-url" value="${esc(c.publicUrl || c.suggestedUrl || '')}" placeholder="https://your-machine.your-tailnet.ts.net"></label>
     <div class="row-actions"><button class="btn primary sm" data-wz="funnel">Turn on with Tailscale Funnel</button><button class="btn sm" data-wz="check">Check address</button></div>
     ${WZ.funnel?.ok ? `<div class="wz-box">✓ ${WZ.funnel.already ? 'Funnel is already on' : 'Funnel is now on'} for port ${c.funnelPort || 10000}. Only Relay's inbox is public there.</div>` : ''}
-    ${WZ.funnel && !WZ.funnel.ok ? `<div class="wz-box warn">${WZ.funnel.needsSudo ? 'Relay needs admin rights for this one command. Run it in a terminal on this machine, then press <b>Check address</b>:' : `Couldn't turn on Funnel: ${esc(WZ.funnel.error)}. You can run it yourself:`}<div class="wz-code"><code>${esc(c.funnelCommand || '')}</code>${copyBtn(c.funnelCommand || '')}</div></div>` : ''}
+    ${WZ.funnel && !WZ.funnel.ok && WZ.funnel.conflict ? `<div class="wz-box warn">${esc(WZ.funnel.error)}</div>` : ''}
+    ${WZ.funnel && !WZ.funnel.ok && !WZ.funnel.conflict ? `<div class="wz-box warn">${WZ.funnel.needsSudo ? 'Relay needs admin rights for this one command. Run it in a terminal on this machine, then press <b>Check address</b>:' : `Couldn't turn on Funnel: ${esc(WZ.funnel.error)}. You can run it yourself:`}<div class="wz-code"><code>${esc(c.funnelCommand || '')}</code>${copyBtn(c.funnelCommand || '')}</div></div>` : ''}
     <div class="wz-status ${WZ.inbox?.ok ? 'ok' : WZ.inbox ? 'bad' : ''}">${WZ.inbox === 'checking' ? 'Checking…' : WZ.inbox?.ok ? '✓ The inbox answers at this address. The test job in the last step confirms the cloud can reach it.' : WZ.inbox ? `✕ ${esc(WZ.inbox.error)}` : 'Not checked yet.'}</div>
-    <p class="note">Not using Tailscale? Any HTTPS tunnel to <code>127.0.0.1:${c.inboxPort || 4790}</code> works (for example a Cloudflare Tunnel). Paste its address above.</p>`;
+    <p class="note">The address must use the standard HTTPS port (443): Anthropic's cloud can't reach other ports. With Tailscale this uses your machine's main address, so nothing else may be using port 443 there. Not using Tailscale? Any HTTPS tunnel to <code>127.0.0.1:${c.inboxPort || 4790}</code> on port 443 works (for example a Cloudflare Tunnel). Paste its address above.</p>`;
   if (WZ.step === 2) body = `
     <p class="lead">Now create the routine that runs your cloud jobs. This part happens on claude.ai, because only you can create the API token.</p>
     <ol class="wz-steps-list">

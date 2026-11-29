@@ -54,7 +54,7 @@ Let the Chief hand heavy jobs (big research sweeps, scraping, data crunching, bu
 
 - **Requires** a Claude plan with routines: **Pro, Max, Ultra, Team or Enterprise**. Cloud jobs count against that plan's usage. There's no separate machine charge.
 - **Setup** takes about 5 minutes, once: **Settings → ☁ Cloud workers → Set up**. The wizard:
-  1. opens a small public **inbox** (Tailscale Funnel on port 10000, or any HTTPS tunnel to `127.0.0.1:4790`). It only accepts progress, questions and results for jobs Relay sent, each with its own secret. The dashboard stays private.
+  1. opens a small public **inbox** on port **443** (Tailscale Funnel, or any HTTPS tunnel to `127.0.0.1:4790`). Anthropic's cloud can only reach HTTPS on port 443. It only accepts progress, questions and results for jobs Relay sent, each with its own secret. The dashboard stays private.
   2. walks you through creating a **routine** on claude.ai with an **API trigger**. Creating the token is the one step only you can do.
   3. sends a live **test job** to confirm the round trip.
 - **How it works:** a ☁ *Cloud worker* joins every workflow. The Chief delegates to it like any teammate. Relay fires the routine with the task plus a reporting protocol, and the cloud session reports progress, asks questions (answered in Relay's approvals tray) and sends its result and files back. Files land in the workflow's shared folder under `cloud/`.

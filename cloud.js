@@ -9,7 +9,8 @@ import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 
 export const CLOUD_PORT = Number(process.env.CLOUD_INBOX_PORT) || 4790;
-export const FUNNEL_PORT = 10000; // Tailscale Funnel allows 443, 8443 or 10000
+// Anthropic's cloud egress proxy only allows HTTPS on port 443, so the inbox must be public on 443.
+export const FUNNEL_PORT = 443;
 const FIRE_API = process.env.RELAY_CLOUD_API || 'https://api.anthropic.com';
 const FIRES_PER_HOUR = 30;              // per-routine cap documented by Anthropic
 const SILENT_FAIL_MIN = Number(process.env.CLOUD_SILENT_MINUTES) || 180; // no news for this long → failed
@@ -41,7 +42,7 @@ export function createCloud(ctx) {
   const firesLastHour = () => { while (fires.length && now() - fires[0] > 3600e3) fires.shift(); return fires.length; };
 
   // ── config (token is stored locally and never sent back to the browser)
-  const defaultPublic = () => { try { const u = new URL(REMOTE_URL); return `https://${u.hostname}:${FUNNEL_PORT}`; } catch { return ''; } };
+  const defaultPublic = () => { try { const u = new URL(REMOTE_URL); return `https://${u.hostname}`; } catch { return ''; } };
   const cfg = () => {
     const c = { routineId: '', token: '', publicUrl: defaultPublic(), lastTest: null, ...kvGet('cloud', {}) };
     try { if (!ALLOW_LOCAL && isPrivateHost(new URL(c.publicUrl).hostname)) c.publicUrl = defaultPublic(); } catch { c.publicUrl = defaultPublic(); }
@@ -261,6 +262,7 @@ Rules: the result must be self-contained (the user's team can't see this session
     if (ALLOW_LOCAL) return null;
     if (u.protocol !== 'https:') return 'Use an https:// address. Cloud jobs only call secure addresses.';
     if (isPrivateHost(u.hostname)) return `That's a local address, which the cloud can't reach. Use your public address${defaultPublic() ? `, e.g. ${defaultPublic()}` : ''}.`;
+    if (u.port && u.port !== '443') return `Anthropic's cloud can only reach HTTPS on the standard port (443), and this address uses port ${u.port}. Use an address without a port number.`;
     if (u.hostname.endsWith('.ts.net')) {
       const fs_ = await funnelStatus(); const key = `${u.hostname}:${u.port || 443}`;
       if (!fs_) return 'Couldn\'t read Tailscale\'s Funnel status on this machine.';
@@ -282,7 +284,10 @@ Rules: the result must be self-contained (the user's team can't see this session
   async function tryFunnel() {
     const host = (() => { try { return new URL(defaultPublic()).hostname; } catch { return ''; } })();
     const st = await funnelStatus(); const key = `${host}:${FUNNEL_PORT}`;
-    if (st?.AllowFunnel?.[key] && /:4790\/?$/.test(st.Web?.[key]?.Handlers?.['/']?.Proxy || '')) { kvSet('cloud', { ...cfg(), publicUrl: defaultPublic() }); push(); return { ok: true, already: true, publicUrl: defaultPublic() }; }
+    const current = st?.Web?.[key]?.Handlers?.['/']?.Proxy || '';
+    if (st?.AllowFunnel?.[key] && /:4790\/?$/.test(current)) { kvSet('cloud', { ...cfg(), publicUrl: defaultPublic() }); push(); return { ok: true, already: true, publicUrl: defaultPublic() }; }
+    // never take over port 443 from another service (that would also make it public)
+    if (current && !/:4790\/?$/.test(current)) return { ok: false, conflict: true, error: `Port 443 on this machine is already used by another service (${current}). Making it public would expose that service too. Free it first (tailscale serve --https=443 off), or use another HTTPS tunnel on port 443.` };
     return new Promise((resolve) => execFile('tailscale', ['funnel', '--bg', `--https=${FUNNEL_PORT}`, `http://127.0.0.1:${CLOUD_PORT}`], { timeout: 20000 },
       (err, stdout, stderr) => { if (!err) { kvSet('cloud', { ...cfg(), publicUrl: defaultPublic() }); push(); } resolve(err ? { ok: false, needsSudo: /access denied|operator|permission|sudo/i.test(String(stderr) + err.message), error: String(stderr || err.message).trim().slice(0, 300) } : { ok: true, publicUrl: defaultPublic() }); }));
   }
