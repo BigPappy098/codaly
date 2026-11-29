@@ -1075,6 +1075,7 @@ $$('.seg', fnew).forEach((s) => s.addEventListener('click', (e) => { const b = e
 function openNewAgent(parent = chiefId()) {
   fnew.reset();
   const defComp = S.settings.defaultComputer === 'host' ? 'host' : S.settings.defaultComputerMode || 'light';
+  $('#new-cloud-opt').hidden = !S.cloud?.enabled;
   for (const [name, v] of [['model', S.settings.defaultModel], ['computer', defComp], ['kind', 'standing'], ['autonomy', 'ask']]) {
     const sg = $(`.seg[data-name="${name}"]`, fnew); if (sg && v) $$('button', sg).forEach((x) => x.classList.toggle('on', x.dataset.v === v));
   }

@@ -362,6 +362,10 @@ function createAgent({ name, role, instructions = '', icon, model, kind = 'stand
   if (!getWf(workflow_id) || getWf(workflow_id).archived) throw new Error('No such workflow');
   if (parent_id === undefined) parent_id = chiefOf(workflow_id);
   if (parent_id && wfOf(parent_id) !== workflow_id) throw new Error('An agent must report to someone in its own workflow.');
+  if (computer === 'cloud') {
+    if (!cloud?.enabled()) throw new Error('Cloud workers aren\'t set up. Use computer "light", "desktop" or "host" instead (the user can set up cloud workers in Settings).');
+    workstation = 'cloud'; kind = 'cloud';
+  }
   if (computer === 'host') workstation = 'host'; else if (computer === 'light' || computer === 'desktop') { workstation = 'isolated'; ws_mode = computer; }
   if (q('SELECT COUNT(*) n FROM agents WHERE archived=0').get().n >= MAX_AGENTS) throw new Error(`Team is at the ${MAX_AGENTS}-agent cap. Retire someone first.`);
   if (!name || !role) throw new Error('name and role are required');
@@ -461,7 +465,6 @@ function retireAgent(id, { force = false } = {}) {
   const a = getAgent(id);
   if (!a) throw new Error('No such agent');
   if (a.kind === 'chief' && !force) throw new Error('A workflow\'s Chief cannot be retired. Delete the workflow instead.');
-  if (a.kind === 'cloud' && !force) throw new Error('The Cloud worker is managed in Settings → Cloud workers.');
   stopAgent(id);
   q(`UPDATE tasks SET status='cancelled', updated_at=? WHERE agent_id=? AND status='queued'`).run(now(), id);
   q(`UPDATE schedules SET enabled=0 WHERE agent_id=?`).run(id);
@@ -513,7 +516,7 @@ You are the CHIEF OF STAFF. The user talks to you directly. Your job:
    Pick each agent's computer with create_agent's "computer": "light" (default: its own sandboxed computer with a headless browser; best for web work, research and code), "desktop" (the same, plus a full desktop the user can watch; only for GUI apps, or when the user must log in or watch), or "host" (the user's real machine; only when the job needs the user's local files, apps or services).
    Agents and computers share this machine's memory. Relay runs as many as fit and queues the rest, so a few capable agents beat many.
 3. For recurring work ("every morning…", "check weekly…"), use schedule_task.
-${cloud?.enabled() ? `   ☁ CLOUD WORKER (${listAgents(false, wf.id).find((x) => x.kind === 'cloud')?.id || 'cloud-' + wf.id}): delegate_task to it to run a job on Anthropic's cloud (4 CPU, 16 GB, Chrome, full internet) instead of this machine. Use it for heavy, long or parallel self-contained work: big research sweeps, scraping, data crunching, builds. It starts fresh every time (no memory), can't see your team or the user's files, and takes a minute to start. Give complete instructions, and say which files to send back (they land in the shared folder under cloud/). You can send several jobs at once (limit ${cloud.publicState().firesPerHour}/hour). Its usage counts against the user's plan.` : ''}
+${cloud?.enabled() ? `   ☁ CLOUD: for heavy, long or parallel self-contained work (big research sweeps, scraping, data crunching, builds), create an agent with create_agent computer: "cloud" (give it a name for the job, e.g. "Vacuum research") and delegate_task to it. It runs on Anthropic's cloud (4 CPU, 16 GB, Chrome, full internet) instead of this machine, starts fresh (no memory), can't see your team or the user's files, and retires itself when its job is done. Give complete instructions and say which files to send back. Several can run at once (limit ${cloud.publicState().firesPerHour} jobs/hour). Its usage counts against the user's plan. Don't create one unless the work needs it.` : ''}
 ${links.length ? `   BRIDGES: you can hand work to these other workflows' Chiefs with mcp__team__message_workflow (asynchronous; the result comes back to you like a delegated task):\n${links.map((w) => `     - ${w.id}: ${w.icon} ${w.name}`).join('\n')}\n   Use them when the work belongs to that workflow. Don't use them for things your own team can do.` : '   This workflow has no bridges to other workflows, so it works alone.'}
 4. When results come back, check them, combine them, and give the user a crisp report.
 5. Keep the team lean: use kind "oneoff" for single jobs, and retire agents that are no longer useful. Prefer model "sonnet"; use "haiku" for simple jobs, "opus" for hard reasoning, and "fable" (the most capable; automatically falls back when its allowance is used up) for the hardest work. All agents share the user's usage limits.
@@ -1034,7 +1037,6 @@ const routes = [
     const b = await body(req); const t = getAgent(b.agent_id);
     if (!t) return json(res, 404, { error: 'No such agent' });
     if (t.workflow_id !== caller.workflow_id) return json(res, 403, { error: 'That agent is not on your team.' });
-    if (t.kind === 'cloud') return json(res, 403, { error: 'The Cloud worker is managed by the user in Settings.' });
     if (caller.kind !== 'chief' && t.parent_id !== caller.id) return json(res, 403, { error: 'You can only retire agents you manage.' });
     retireAgent(t.id); json(res, 200, { ok: true });
   }],

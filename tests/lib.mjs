@@ -37,3 +37,15 @@ export async function launch() {
   return chromium.launch({ executablePath, headless: true });
 }
 export const chromium = () => require('playwright-core').chromium;
+
+// Cloud tests overwrite the cloud settings (fake routine/token). Back up the exact saved row and restore it afterwards,
+// so a real setup (whose token the API never exposes) survives the test.
+export function backupCloudSettings() {
+  const d = db(); const row = d.prepare("SELECT v FROM kv WHERE k='cloud'").get();
+  return async () => {
+    const w = db();
+    if (row) w.prepare("INSERT INTO kv(k,v) VALUES('cloud',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").run(row.v);
+    else w.prepare("DELETE FROM kv WHERE k='cloud'").run();
+    await api('/api/cloud/check', { publicUrl: '' }).catch(() => {}); // nudge the server; settings are read fresh on each use
+  };
+}

@@ -49,7 +49,6 @@ export function createCloud(ctx) {
     return c;
   };
   const enabled = () => { const c = cfg(); return !!(c.routineId && c.token && c.publicUrl); };
-  const cloudId = (wf) => `cloud-${wf}`;
   function publicState() {
     const c = cfg();
     return { enabled: enabled(), routineId: c.routineId, hasToken: !!c.token, tokenHint: c.token ? `…${c.token.slice(-4)}` : '',
@@ -59,15 +58,12 @@ export function createCloud(ctx) {
   }
   const push = () => broadcast('cloud', publicState());
 
-  // one ☁ Cloud worker agent per workflow while cloud is enabled
-  function ensureAgents() {
-    if (!enabled()) return;
-    for (const w of listWorkflows()) {
-      const id = cloudId(w.id); const a = getAgent(id);
-      if (a && !a.archived) continue;
-      if (a) { q(`UPDATE agents SET archived=0, status='idle', activity='', parent_id=? WHERE id=?`).run(chiefOf(w.id), id); pushAgent(id); continue; }
-      createAgent({ id, name: 'Cloud worker', icon: '☁️', kind: 'cloud', workstation: 'cloud', workflow_id: w.id, parent_id: chiefOf(w.id), created_by: 'system',
-        role: "Runs heavy, self-contained jobs on Anthropic's cloud (4 CPU, 16 GB, Chrome). No local memory used." });
+  // Cloud workers are created on demand (create_agent with computer "cloud") and retire when their jobs are done.
+  // This removes idle ones, e.g. left over from older versions that kept one in every workflow.
+  function retireIdle() {
+    for (const a of listAgents().filter((x) => x.kind === 'cloud')) {
+      const busy = activeJobs(a.id).length || q(`SELECT COUNT(*) n FROM tasks WHERE agent_id=? AND status IN ('queued','running')`).get(a.id).n;
+      if (!busy) retireAgent(a.id, { force: true });
     }
   }
   function removeAgents() { for (const a of listAgents(true).filter((x) => x.kind === 'cloud' && !x.archived)) retireAgent(a.id, { force: true }); }
@@ -166,6 +162,12 @@ Rules: the result must be self-contained (the user's team can't see this session
     if (ok) emit(agent.id, 'text', { text });
     routeResult(agent, getTask(task.id), !ok);
     refreshStatus(agent.id);
+    // job done: once it has nothing else to do, the cloud worker leaves the flow
+    setTimeout(() => {
+      const a = getAgent(agent.id); if (!a || a.archived) return;
+      const more = activeJobs(agent.id).length || q(`SELECT COUNT(*) n FROM tasks WHERE agent_id=? AND status IN ('queued','running')`).get(agent.id).n;
+      if (!more) retireAgent(agent.id, { force: true });
+    }, 2500);
   }
   function cancelForAgent(agentId) { // Relay can't stop a cloud session; it just stops listening to it
     for (const j of activeJobs(agentId)) q(`UPDATE cloud_jobs SET status='cancelled', updated_at=? WHERE id=?`).run(now(), j.id);
@@ -301,15 +303,16 @@ Rules: the result must be self-contained (the user's team can't see this session
         publicUrl: b.publicUrl !== undefined ? String(b.publicUrl).trim().replace(/\/$/, '') : c.publicUrl };
       if (b.routine !== undefined && !next.routineId) throw new Error('That doesn\'t look like a routine ID. It starts with "trig_" (you can paste the whole routine URL).');
       if (b.token && !/^sk-ant-/.test(next.token)) throw new Error('That doesn\'t look like a routine API token. It starts with "sk-ant-".');
-      kvSet('cloud', next); ensureAgents(); push();
+      kvSet('cloud', next); push();
       return publicState();
     }],
     ['POST', /^\/api\/cloud\/check$/, async (b) => checkInbox(b.publicUrl)],
     ['POST', /^\/api\/cloud\/funnel$/, async () => tryFunnel()],
     ['POST', /^\/api\/cloud\/test$/, async () => {
       if (!enabled()) throw new Error('Finish the setup first.');
-      ensureAgents();
-      const t = ctx.enqueue({ agent_id: cloudId('main'), from_id: 'user', title: 'Connection test',
+      // a temporary cloud worker for the test; it retires itself afterwards
+      const tmp = createAgent({ name: 'Connection test', icon: '☁️', computer: 'cloud', kind: 'cloud', workflow_id: 'main', created_by: 'system', role: 'Checks the cloud connection' });
+      const t = ctx.enqueue({ agent_id: tmp.id, from_id: 'user', title: 'Connection test',
         body: 'Connection test from Relay. Report progress once with the text "connected", then send the single word "connected" as your result. Do nothing else.' });
       kvSet('cloud', { ...cfg(), lastTest: { task: t.id, at: now(), ok: null } }); push();
       return { task: t.id };
@@ -322,6 +325,6 @@ Rules: the result must be self-contained (the user's team can't see this session
     kvSet('cloud', { ...c, lastTest: { ...c.lastTest, ok: t.status === 'done' && /connected/i.test(t.result || ''), msg: (t.result || '').slice(0, 300), done: now() } }); push();
   }
 
-  ensureAgents();
-  return { dispatch, cancelForAgent, ensureAgents, enabled, publicState, routes, onTaskUpdate, isCloud: (a) => a?.kind === 'cloud' };
+  setTimeout(retireIdle, 3000);
+  return { dispatch, cancelForAgent, ensureAgents: () => {}, enabled, publicState, routes, onTaskUpdate, isCloud: (a) => a?.kind === 'cloud' };
 }
