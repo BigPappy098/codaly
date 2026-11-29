@@ -9,7 +9,7 @@
 - **Workflows (tabs):** separate teams, each with its own Chief, chat, flow and shared folder. They're isolated by default; add a **bridge** (two-way or one-way) to let one workflow's Chief hand work to another's.
 - **Templates:** save a workflow's team as a template and start new workflows from it. Starter templates included.
 - **Live flow view:** agents as nodes, with tasks and results traveling between them, live screen thumbnails, approvals and questions.
-- **Agent computers:** each agent works either in its own Docker desktop (Debian, Chromium, sudo) or directly on the host machine.
+- **Agent computers:** each agent gets its own isolated Linux computer, light (headless browser, ~180 MB) or desktop (watch and take control), or works directly on the host machine.
 - **Approvals:** risky actions wait for you (Allow / Always / Deny). Agents can also ask you questions.
 - **Schedules:** recurring or one-time tasks for any agent.
 - **Automatic capacity:** runs as many agents as the machine's free memory allows, and slows down when plan usage gets high.
