@@ -33,7 +33,7 @@ export const ROUTINE_PROMPT = `You are a Relay cloud worker. Each run, the routi
 
 export function createCloud(ctx) {
   const { db, q, now, kvGet, kvSet, emit, broadcast, setStatus, getAgent, getTask, pushTask, pushAgent, routeResult,
-    createApproval, listWorkflows, chiefOf, sharedDir, createAgent, listAgents, retireAgent, REMOTE_URL } = ctx;
+    createApproval, listWorkflows, chiefOf, sharedDir, createAgent, listAgents, retireAgent, attachFiles, REMOTE_URL } = ctx;
 
   db.exec(`CREATE TABLE IF NOT EXISTS cloud_jobs(
     id TEXT PRIMARY KEY, task_id INTEGER, agent_id TEXT, secret TEXT, session_id TEXT, session_url TEXT,
@@ -230,9 +230,10 @@ Rules: the result must be self-contained (the user's team can't see this session
             const buf = Buffer.from(String(f.content_base64 || ''), 'base64'); total += buf.length; if (total > 20e6) break;
             fs.writeFileSync(path.join(dir, name), buf); saved.push(name);
           }
-          if (saved.length) text += `\n\n📎 Files saved to the shared folder: ${saved.map((s) => `cloud/${job.id}/${s}`).join(', ')}`;
+          if (saved.length) { text += `\n\n📎 Attached: ${saved.join(', ')}`; job.saved = saved; }
         }
         q(`UPDATE cloud_jobs SET status='done', updated_at=? WHERE id=?`).run(now(), job.id);
+        if (job.saved?.length) attachFiles(agent, task, job.saved.map((n) => ({ rel: path.join('cloud', job.id, n), name: n })));
         finishTask(agent, task, true, text || '(empty result)');
         return send(res, 200, { ok: true });
       }

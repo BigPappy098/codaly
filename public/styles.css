@@ -550,3 +550,42 @@ dialog::backdrop{background:#02030680;backdrop-filter:blur(6px)}
 .wz-status{margin-top:12px;padding:10px 12px;border-radius:11px;font-size:13px;background:#ffffff06;border:1px solid var(--line);color:var(--muted);display:flex;gap:8px;align-items:center}
 .wz-status.ok{color:var(--mint);border-color:#3ee6a844;background:#3ee6a80d}
 .wz-status.bad{color:#ffb3c1;border-color:#ff5c7a44;background:#ff5c7a0d}
+
+/* files in chat */
+.files{align-self:stretch;display:flex;flex-direction:column;gap:8px}
+.files-h{font:600 10.5px var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--cyan)}
+.fcard{border:1px solid var(--line-2);border-radius:14px;overflow:hidden;background:var(--card);box-shadow:0 14px 30px -22px #000}
+.fprev{position:relative;max-height:260px;overflow:hidden;cursor:zoom-in;background:#07080d;border-bottom:1px solid var(--line)}
+.fprev img{display:block;width:100%;max-height:260px;object-fit:contain;background:#07080d}
+.fprev iframe{display:block;width:100%;height:240px;border:0;background:#fff;pointer-events:none}
+.fshield{position:absolute;inset:0}
+.fbig{font-size:40px;text-align:center;padding:22px 0;opacity:.7}
+.fload{padding:18px;color:var(--dim);font-size:12.5px;text-align:center}
+.ftable{overflow:auto;max-height:220px}
+.ftable table{border-collapse:collapse;font:12px/1.35 var(--mono);width:100%}
+.ftable th,.ftable td{padding:6px 10px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap;max-width:220px;overflow:hidden;text-overflow:ellipsis}
+.ftable th{position:sticky;top:0;background:#11141f;color:var(--text);font-weight:700}
+.ftable td{color:var(--text-2)}
+.ftable.full{max-height:none}
+.ftable.full th,.ftable.full td{max-width:420px}
+.fmore{font:11px var(--mono);color:var(--dim);padding:6px 10px;border-top:1px solid var(--line)}
+.fmd{padding:12px 14px;max-height:220px;overflow:hidden;-webkit-mask-image:linear-gradient(180deg,#000 70%,transparent);mask-image:linear-gradient(180deg,#000 70%,transparent);font-size:13.5px}
+.ftext{margin:0;padding:12px 14px;font:12px/1.5 var(--mono);color:var(--text-2);white-space:pre-wrap;word-break:break-word;max-height:200px;overflow:hidden}
+.ftext.full{max-height:none;overflow:visible}
+.fmeta{display:flex;align-items:center;gap:10px;padding:9px 10px 9px 12px}
+.ficon{font-size:18px;flex:none}
+.fname{flex:1;min-width:0;display:flex;flex-direction:column}
+.fname b{font-weight:600;font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fname small{font:11px var(--mono);color:var(--dim)}
+.fmeta .btn.icon{width:32px;height:32px;text-decoration:none}
+#dlg-file{width:min(1100px,calc(100vw - 24px));height:min(86dvh,900px);max-height:none;display:none;flex-direction:column;padding:0;overflow:hidden}
+#dlg-file[open]{display:flex}
+.fv-head{display:flex;align-items:center;gap:8px;padding:12px 12px 12px 16px;border-bottom:1px solid var(--line)}
+.fv-title{flex:1;min-width:0;font:600 15px var(--display);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fv-head .btn{text-decoration:none}
+.fv-body{flex:1;overflow:auto;background:#07080d}
+.fv-body img{display:block;max-width:100%;margin:auto}
+.fv-body iframe{width:100%;height:100%;border:0;background:#fff;display:block}
+.fv-md{padding:20px 24px;max-width:820px;margin:auto;font-size:15px}
+.fv-none{display:grid;place-items:center;gap:10px;padding:60px 20px;color:var(--muted);text-align:center}
+@media (max-width:760px){#dlg-file{width:100vw;height:94dvh;margin:auto 0 0;border-radius:22px 22px 0 0}}

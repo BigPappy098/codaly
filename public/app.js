@@ -630,6 +630,20 @@ function appendEvent(ev, isLive) {
       case 'delegate': { const a = S.agents.get(d.to); html = `<div class="card-ev" style="--h:${hue(a)}"><div class="t">→ Delegated #${d.task} to ${peer(d.to)}</div><div class="b">${esc(d.text)}</div></div>`; break; }
       case 'spawn': html = `<div class="chip ok"><b>✦ created</b><span>${esc(S.agents.get(d.child)?.icon || '')} ${esc(d.name)} · ${d.workstation === 'host' ? '⌂ this machine' : '▣ own computer'}${d.by === 'user' ? ' (by you)' : ''}</span></div>`; break;
       case 'cloud': html = `<div class="chip ok"><b>☁ cloud session started</b><span>${d.url ? `<a href="${esc(d.url)}" target="_blank" rel="noopener">watch it on claude.ai ↗</a>` : ''}</span></div>`; break;
+      case 'files': {
+        // consecutive files from the same agent join one block
+        const last = [...feed.children].filter((c) => !c.classList.contains('typing')).pop();
+        if (last?.classList.contains('files') && last.dataset.from === d.from) {
+          const tmp = document.createElement('div'); tmp.innerHTML = filesCard(d);
+          for (const card of $$('.fcard', tmp)) last.appendChild(card);
+          const who = S.agents.get(d.from);
+          $('.files-h', last).innerHTML = `📎 ${$$('.fcard', last).length} files from ${esc(who?.icon || '')} ${esc(who?.name || 'an agent')}`;
+          if (typing) feed.appendChild(typing);
+          if (!isLive || near) feed.scrollTop = feed.scrollHeight;
+          return;
+        }
+        html = filesCard(d); break;
+      }
       case 'schedule': html = `<div class="chip ok"><b>⏰ scheduled</b><span>${esc(nameOf(d.agent))} · ${esc(d.label)} · ${esc(d.task)}</span></div>`; break;
       case 'approval': html = `<div class="chip ${/allow|answer/.test(d.status) ? 'ok' : 'err'}"><b>${d.kind === 'question' ? 'answer' : esc(String(d.tool).replace(/^mcp__/, ''))}</b><span>${esc(d.status)}${d.answer ? ` · ${esc(d.answer)}` : ''}</span></div>`; break;
       case 'done': html = `<div class="divider">✓ task #${d.task} complete · ${ago(ev.ts)}</div>`; break;
@@ -685,6 +699,68 @@ document.addEventListener('click', async (e) => {
   }
   if (!e.target.closest('#model-menu')) menu.hidden = true;
 });
+
+// ═════════════════════════ files in chat (artifacts) ═════════════════════════
+const fileUrl = (f, wf, dl) => `/api/files?wf=${encodeURIComponent(wf)}&p=${encodeURIComponent(f.rel)}${dl ? '&dl=1' : ''}`;
+const fsize = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : n >= 1e3 ? `${Math.round(n / 1e3)} KB` : `${n} B`);
+const FICON = { image: '🖼', table: '▦', markdown: '📝', html: '🌐', pdf: '📄', text: '⌨', file: '📦' };
+function parseCSV(text, sep) {
+  const rows = []; let row = [], cell = '', q = false;
+  for (let i = 0; i < text.length && rows.length < 2000; i++) {
+    const ch = text[i];
+    if (q) { if (ch === '"') { if (text[i + 1] === '"') { cell += '"'; i++; } else q = false; } else cell += ch; }
+    else if (ch === '"') q = true;
+    else if (ch === sep) { row.push(cell); cell = ''; }
+    else if (ch === '\n' || ch === '\r') { if (ch === '\r' && text[i + 1] === '\n') i++; row.push(cell); rows.push(row); row = []; cell = ''; }
+    else cell += ch;
+  }
+  if (cell || row.length) { row.push(cell); rows.push(row); }
+  return rows.filter((r) => r.some((c) => c !== ''));
+}
+const tableHTML = (rows, maxR, maxC) => `<table><thead><tr>${(rows[0] || []).slice(0, maxC).map((c) => `<th>${esc(c)}</th>`).join('')}</tr></thead><tbody>${rows.slice(1, maxR + 1).map((r) => `<tr>${r.slice(0, maxC).map((c) => `<td>${esc(c)}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
+function filesCard(d) {
+  const from = S.agents.get(d.from);
+  return `<div class="files" data-from="${esc(d.from)}"><div class="files-h">📎 ${d.files.length > 1 ? `${d.files.length} files` : 'File'} from ${esc(from?.icon || '')} ${esc(from?.name || 'an agent')}</div>
+    ${d.files.map((f) => `<div class="fcard k-${f.kind}" data-wf="${esc(d.wf)}" data-rel="${esc(f.rel)}" data-kind="${f.kind}" data-name="${esc(f.name)}">
+      <div class="fprev" data-fopen>${f.kind === 'image' ? `<img loading="lazy" src="${fileUrl(f, d.wf)}" alt="${esc(f.name)}">` : f.kind === 'html' ? `<iframe sandbox="allow-scripts" loading="lazy" src="${fileUrl(f, d.wf)}" title="${esc(f.name)}"></iframe><span class="fshield"></span>` : ['table', 'markdown', 'text'].includes(f.kind) ? '<div class="fload">Loading preview…</div>' : `<div class="fbig">${FICON[f.kind]}</div>`}</div>
+      <div class="fmeta"><span class="ficon">${FICON[f.kind]}</span><div class="fname"><b>${esc(f.title || f.name)}</b><small>${esc(f.title ? f.name + ' · ' : '')}${fsize(f.size)}</small></div>
+        <button class="btn sm" data-fopen>Open</button><a class="btn sm icon" href="${fileUrl(f, d.wf, true)}" download="${esc(f.name)}" title="Download" aria-label="Download">⬇</a></div></div>`).join('')}</div>`;
+}
+// fill in text-based previews after a card is added
+async function hydrateFiles(root) {
+  for (const c of $$('.fcard:not([data-done])', root)) {
+    c.dataset.done = '1'; const kind = c.dataset.kind; if (!['table', 'markdown', 'text'].includes(kind)) continue;
+    const box = $('.fprev', c);
+    try {
+      const r = await fetch(fileUrl({ rel: c.dataset.rel }, c.dataset.wf)); if (!r.ok) throw new Error();
+      const text = (await r.text()).slice(0, 200000);
+      if (kind === 'table') { const rows = parseCSV(text, /\.tsv$/i.test(c.dataset.name) ? '\t' : ','); box.innerHTML = `<div class="ftable">${tableHTML(rows, 6, 6)}</div><div class="fmore">${rows.length - 1} rows × ${(rows[0] || []).length} columns</div>`; }
+      else if (kind === 'markdown') box.innerHTML = `<div class="fmd md">${md(text.slice(0, 4000))}</div>`;
+      else box.innerHTML = `<pre class="ftext">${esc(text.slice(0, 1600))}</pre>`;
+    } catch { box.innerHTML = '<div class="fload">Preview unavailable. Use Download.</div>'; }
+  }
+}
+new MutationObserver(() => hydrateFiles($('#feed'))).observe($('#feed'), { childList: true });
+const dlgFile = $('#dlg-file');
+async function openFile(c) {
+  const f = { rel: c.dataset.rel }, wf = c.dataset.wf, kind = c.dataset.kind, name = c.dataset.name, url = fileUrl(f, wf);
+  if (kind === 'pdf' && isMobile()) return window.open(url, '_blank', 'noopener');
+  $('#fv-title').innerHTML = `${FICON[kind]} ${esc(name)}`; $('#fv-dl').href = fileUrl(f, wf, true); $('#fv-dl').setAttribute('download', name);
+  const body = $('#fv-body'); body.className = `fv-body k-${kind}`; body.innerHTML = '<div class="fload">Loading…</div>';
+  dlgFile.showModal();
+  if (kind === 'image') body.innerHTML = `<img src="${url}" alt="${esc(name)}">`;
+  else if (kind === 'html') body.innerHTML = `<iframe sandbox="allow-scripts allow-popups" src="${url}" title="${esc(name)}"></iframe>`;
+  else if (kind === 'pdf') body.innerHTML = `<iframe src="${url}" title="${esc(name)}"></iframe>`;
+  else if (['table', 'markdown', 'text'].includes(kind)) {
+    const text = await (await fetch(url)).text();
+    if (kind === 'table') { const rows = parseCSV(text, /\.tsv$/i.test(name) ? '\t' : ','); body.innerHTML = `<div class="ftable full">${tableHTML(rows, 2000, 60)}</div>`; }
+    else if (kind === 'markdown') body.innerHTML = `<div class="md fv-md">${md(text)}</div>`;
+    else body.innerHTML = `<pre class="ftext full">${esc(text.slice(0, 500000))}</pre>`;
+  } else body.innerHTML = `<div class="fv-none"><div class="fbig">${FICON[kind]}</div><p>No preview for this kind of file.</p><a class="btn primary" href="${fileUrl(f, wf, true)}" download="${esc(name)}">⬇ Download</a></div>`;
+}
+$('#feed').addEventListener('click', (e) => { const o = e.target.closest('[data-fopen]'); if (o) openFile(o.closest('.fcard')); });
+$('#fv-close').onclick = () => dlgFile.close();
+dlgFile.addEventListener('click', (e) => { if (e.target === dlgFile) dlgFile.close(); });
 
 // ═════════════════════════ agent panel ═════════════════════════
 function setTab(t) {

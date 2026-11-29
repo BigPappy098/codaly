@@ -8,6 +8,7 @@
 - **Chief of Staff** that builds and manages its own team: standing specialists or one-off agents that retire when done.
 - **Workflows (tabs):** separate teams, each with its own Chief, chat, flow and shared folder. They're isolated by default; add a **bridge** (two-way or one-way) to let one workflow's Chief hand work to another's.
 - **Templates:** save a workflow's team as a template and start new workflows from it. Starter templates included.
+- **Files in chat:** when an agent (or a cloud job) produces a file, it shows up as a card in the chat of whoever asked for it, up to the Chief: spreadsheets as tables, images inline, reports rendered, web pages in a sandboxed preview, PDFs, code. Open full screen or download. Copies stay in the workflow's shared folder.
 - **Live flow view:** agents as nodes, with tasks and results traveling between them, live screen thumbnails, approvals and questions.
 - **Agent computers:** each agent gets its own isolated Linux computer, light (headless browser, ~180 MB) or desktop (watch and take control), or works directly on the host machine.
 - **Approvals:** risky actions wait for you (Allow / Always / Deny). Agents can also ask you questions.

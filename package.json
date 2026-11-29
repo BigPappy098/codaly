@@ -7,7 +7,7 @@
   "scripts": {
     "start": "node --no-warnings server.js",
     "test:ui": "node --no-warnings tests/ui-desktop.mjs && node --no-warnings tests/ui-mobile.mjs && node --no-warnings tests/ui-workflows.mjs",
-    "test:agents": "node --no-warnings tests/agents-light-computer.mjs && node --no-warnings tests/agents-workflows.mjs",
+    "test:agents": "node --no-warnings tests/agents-light-computer.mjs && node --no-warnings tests/agents-workflows.mjs && node --no-warnings tests/agents-files.mjs",
     "test:cloud": "node tests/mock-routine-api.mjs & MOCK=$!; sleep 1; node --no-warnings tests/cloud-mock.mjs && node --no-warnings tests/ui-cloud-wizard.mjs; R=$?; kill $MOCK; exit $R"
   },
   "engines": {

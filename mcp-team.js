@@ -93,6 +93,11 @@ const TOOLS = [
   },
   { name: 'list_schedules', description: 'List scheduled tasks.', inputSchema: { type: 'object', properties: {} } },
   { name: 'cancel_schedule', description: 'Cancel a scheduled task by id.', inputSchema: { type: 'object', properties: { id: { type: 'number' } }, required: ['id'] } },
+  {
+    name: 'share_file',
+    description: 'Share a deliverable file (report, spreadsheet, image, PDF, web page, code) so it shows up as a card in the chat of whoever asked for this work, up to the user. Use it for every finished file you produce.',
+    inputSchema: { type: 'object', properties: { path: { type: 'string', description: 'Path to the file (on your computer, or in your workspace / the shared folder).' }, title: { type: 'string', description: 'Optional short caption.' } }, required: ['path'] },
+  },
   { name: 'list_workflows', description: 'List the other workflows (separate teams) your workflow is bridged to and can send work to.', inputSchema: { type: 'object', properties: {} } },
   {
     name: 'message_workflow',
@@ -137,6 +142,10 @@ async function runTool(name, args) {
     case 'cancel_schedule': {
       await call(`/internal/schedules/${args.id}/cancel`, {});
       return `Schedule #${args.id} cancelled.`;
+    }
+    case 'share_file': {
+      const r = await call('/internal/share_file', args);
+      return r.note;
     }
     case 'list_workflows': {
       const { workflows } = await call('/internal/workflows', null, 'GET');

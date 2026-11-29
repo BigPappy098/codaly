@@ -87,6 +87,7 @@ CREATE TABLE IF NOT EXISTS templates(
   id TEXT PRIMARY KEY, name TEXT, description TEXT, icon TEXT, spec TEXT, builtin INTEGER DEFAULT 0, created_at INTEGER);
 `);
 try { db.exec(`ALTER TABLE agents ADD COLUMN workflow_id TEXT DEFAULT 'main'`); } catch {}
+try { db.exec(`ALTER TABLE tasks ADD COLUMN files TEXT DEFAULT '[]'`); } catch {}
 if (!db.prepare("SELECT id FROM workflows WHERE id='main'").get()) db.prepare("INSERT INTO workflows(id,name,icon,hue,sort,created_at) VALUES('main','Main','♛',82,0,?)").run(Date.now());
 try { db.exec(`ALTER TABLE agents ADD COLUMN workstation TEXT DEFAULT 'isolated'`); } catch {}
 try { db.exec(`ALTER TABLE agents ADD COLUMN ws_mode TEXT DEFAULT 'light'`); } catch {}
@@ -493,10 +494,11 @@ You are part of "Relay", a personal team of AI agents working for one human (the
 You belong to the "${wf.name}" workflow. Workflows are separate teams: you can only see and work with agents in your own workflow.
 ${computer}
 
-TEAM TOOLS (mcp__team__*): list_agents, create_agent, delegate_task, ask_user, retire_agent, schedule_task, list_schedules, cancel_schedule.
+TEAM TOOLS (mcp__team__*): list_agents, create_agent, delegate_task, ask_user, share_file, retire_agent, schedule_task, list_schedules, cancel_schedule.
 - delegate_task is asynchronous. The result arrives later as a new message starting with "[Result from ...]". After delegating, end your turn instead of waiting.
 - Other agents cannot see your conversation, so write self-contained task instructions. Put files to hand over in the shared folder.
 - ALWAYS use ask_user before spending money, buying, paying, sending messages or emails as the user, posting publicly, deleting important data, or entering passwords or payment details. If a site needs the user to log in, ask_user and tell them to log in by taking control of your screen in the dashboard.
+- When you produce a deliverable FILE (report, spreadsheet, image, PDF, web page, code), call share_file with its path so it appears as a card in the user's chat. Don't make the user go looking for it.
 - If an action is denied, adapt instead of retrying the same thing.
 - Your final message in a turn is your answer to whoever gave you the task. Make it clear and complete, without filler.
 
@@ -729,6 +731,55 @@ async function startRun(agent, task) {
   });
 }
 
+// ── deliverable files: shown as cards in chat, up the chain of whoever asked for the work
+const FILE_KINDS = { image: /\.(png|jpe?g|gif|webp|svg|avif)$/i, table: /\.(csv|tsv)$/i, markdown: /\.(md|markdown)$/i, html: /\.html?$/i, pdf: /\.pdf$/i,
+  text: /\.(txt|log|json|ya?ml|xml|js|mjs|ts|py|sh|css|sql|toml|ini|rs|go|java|c|cpp|h|rb|php)$/i };
+const fileKind = (name) => Object.entries(FILE_KINDS).find(([, re]) => re.test(name))?.[0] || 'file';
+function attachFiles(agent, task, files) {
+  const wf = agent.workflow_id || 'main'; const root = sharedDir(wf);
+  const list = files.map((f) => { const abs = path.join(root, f.rel); let size = 0; try { size = fs.statSync(abs).size; } catch {} return { name: f.name || path.basename(f.rel), rel: f.rel, size, kind: fileKind(f.rel), title: f.title || '' }; })
+    .filter((f) => f.size > 0 || fs.existsSync(path.join(root, f.rel)));
+  if (!list.length) return [];
+  if (task) { const prev = JSON.parse(getTask(task.id)?.files || '[]'); q('UPDATE tasks SET files=? WHERE id=?').run(JSON.stringify([...prev, ...list]), task.id); }
+  const payload = { wf, files: list, from: agent.id, task: task?.id };
+  emit(agent.id, 'files', payload);
+  // walk up: whoever delegated this task, and whoever delegated theirs, … up to the agent the user talked to
+  const seen = new Set([agent.id]); let t = task;
+  for (let hops = 0; t && hops < 12; hops++) {
+    const boss = getAgent(t.from_id);
+    if (!boss || seen.has(boss.id)) break;
+    seen.add(boss.id); emit(boss.id, 'files', payload);
+    t = t.parent_task ? getTask(t.parent_task) : null;
+  }
+  return list;
+}
+const safeName = (n) => path.basename(String(n || 'file')).replace(/[^\w.\- ]+/g, '_').slice(0, 120) || 'file';
+// Resolve a path an agent wants to share into a file inside its workflow's shared folder (copying it there if needed).
+async function collectFile(agent, p, taskId) {
+  const wf = agent.workflow_id || 'main'; const root = sharedDir(wf);
+  const destDir = path.join(root, 'outputs', `task-${taskId || 'misc'}`);
+  if (agent.workstation === 'isolated') {
+    const inShared = p.startsWith('/shared/') ? path.join(root, p.slice('/shared/'.length)) : null;
+    if (inShared && path.resolve(inShared).startsWith(root + path.sep) && fs.existsSync(inShared)) return { rel: path.relative(root, inShared), name: path.basename(inShared) };
+    if (!wsInfo.has(agent.id)) throw new Error('Your computer is asleep; save the file to /shared and share that path.');
+    fs.mkdirSync(destDir, { recursive: true }); const dest = path.join(destDir, safeName(p));
+    const r = await run('docker', ['cp', `${cname(agent.id)}:${p}`, dest]);
+    if (r.code) throw new Error(`Couldn't copy ${p} from your computer: ${r.stderr.trim().slice(0, 200)}`);
+    if (fs.statSync(dest).isDirectory()) { fs.rmSync(dest, { recursive: true, force: true }); throw new Error('That is a folder. Share files one at a time (or zip the folder first).'); }
+    return { rel: path.relative(root, dest), name: path.basename(dest) };
+  }
+  // host agents: their workspace or the shared folder
+  const ws = path.join(WORKSPACES, agent.id);
+  const abs = path.resolve(path.isAbsolute(p) ? p : path.join(ws, p));
+  const real = fs.realpathSync(abs);
+  if (!(real.startsWith(root + path.sep) || real.startsWith(ws + path.sep))) throw new Error(`Only files in your workspace (${ws}) or the shared folder (${root}) can be shared.`);
+  if (!fs.statSync(real).isFile()) throw new Error('That is not a file.');
+  if (fs.statSync(real).size > 50e6) throw new Error('That file is over 50 MB.');
+  if (real.startsWith(root + path.sep)) return { rel: path.relative(root, real), name: path.basename(real) };
+  fs.mkdirSync(destDir, { recursive: true }); const dest = path.join(destDir, safeName(real)); fs.copyFileSync(real, dest);
+  return { rel: path.relative(root, dest), name: path.basename(dest) };
+}
+
 function routeResult(agent, task, failed) {
   if (task.type !== 'task') return;
   const boss = getAgent(task.from_id);
@@ -818,6 +869,21 @@ const routes = [
     const before = Number(url.searchParams.get('before')) || 1e15;
     const rows = q('SELECT * FROM events WHERE agent_id=? AND id<? ORDER BY id DESC LIMIT 200').all(id, before);
     json(res, 200, rows.reverse().map((r) => ({ ...r, data: JSON.parse(r.data) })));
+  }],
+  ['GET', /^\/api\/files$/, (req, res, _, url) => {
+    // serve a file from a workflow's shared folder; agent-made content is untrusted, so html/svg are sandboxed
+    const wf = url.searchParams.get('wf') || 'main'; if (!getWf(wf)) return json(res, 404, { error: 'no such workflow' });
+    const root = sharedDir(wf); let real;
+    try { real = fs.realpathSync(path.resolve(root, url.searchParams.get('p') || '')); } catch { return json(res, 404, { error: 'not found' }); }
+    if (!real.startsWith(root + path.sep) || !fs.statSync(real).isFile()) return json(res, 404, { error: 'not found' });
+    const ext = path.extname(real).toLowerCase();
+    const types = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.avif': 'image/avif', '.svg': 'image/svg+xml', '.pdf': 'application/pdf',
+      '.html': 'text/html; charset=utf-8', '.htm': 'text/html; charset=utf-8', '.csv': 'text/csv; charset=utf-8', '.tsv': 'text/tab-separated-values; charset=utf-8', '.json': 'application/json; charset=utf-8' };
+    const type = types[ext] || (fileKind(real) === 'text' || fileKind(real) === 'markdown' ? 'text/plain; charset=utf-8' : 'application/octet-stream');
+    const headers = { 'content-type': type, 'x-content-type-options': 'nosniff', 'cache-control': 'private, no-cache', 'content-length': fs.statSync(real).size };
+    if (/html|svg/.test(type)) headers['content-security-policy'] = "sandbox allow-scripts; default-src 'self' data: blob: https: 'unsafe-inline'";
+    if (url.searchParams.get('dl') || type === 'application/octet-stream') headers['content-disposition'] = `attachment; filename="${path.basename(real).replace(/"/g, '')}"`;
+    res.writeHead(200, headers); fs.createReadStream(real).pipe(res);
   }],
   ['GET', /^\/api\/agents\/([\w-]+)\/screen\.jpg$/, async (req, res, [id], url) => {
     if (!wsInfo.has(id)) return json(res, 404, { error: 'asleep' });
@@ -932,6 +998,12 @@ const routes = [
 
   // ── internal API, used only by mcp-team.js inside agents
   ['GET', /^\/internal\/agents$/, (req, res, _, __, caller) => json(res, 200, { agents: listAgents(false, caller.workflow_id) })],
+  ['POST', /^\/internal\/share_file$/, async (req, res, _, __, caller) => {
+    const b = await body(req); const taskId = running.get(caller.id)?.taskId || null;
+    const f = await collectFile(caller, String(b.path || ''), taskId);
+    const [shared] = attachFiles(caller, taskId ? getTask(taskId) : null, [{ ...f, title: b.title }]);
+    json(res, 200, { ok: true, file: shared, note: `Shared ${shared.name}. It appears as a card in the chat of whoever asked for this work.` });
+  }],
   ['GET', /^\/internal\/workflows$/, (req, res, _, __, caller) => json(res, 200, { workflows: linkedWorkflows(caller.workflow_id) })],
   ['POST', /^\/internal\/message_workflow$/, async (req, res, _, __, caller) => {
     const b = await body(req);
@@ -989,7 +1061,7 @@ const routes = [
 ];
 
 cloud = createCloud({ db, q, now, kvGet, kvSet, emit, broadcast, setStatus, getAgent, getTask, pushTask, pushAgent, routeResult, createApproval,
-  listWorkflows, chiefOf, sharedDir, createAgent, listAgents, retireAgent, enqueue, REMOTE_URL });
+  listWorkflows, chiefOf, sharedDir, createAgent, listAgents, retireAgent, enqueue, attachFiles, REMOTE_URL });
 for (const [m, re, fn] of cloud.routes) routes.push([m, re, async (req, res) => json(res, 200, await fn(req.method === 'DELETE' ? {} : await body(req)))]);
 
 const server = http.createServer(async (req, res) => {

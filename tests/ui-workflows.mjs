@@ -14,9 +14,9 @@ try {
   await d.screenshot({ path: `${out}wfui-new.png` });
   await d.click('#nw-create'); await d.waitForTimeout(1800);
   let st = await state(); newWf = st.workflows.find((w) => w.name === 'UI Test Ops')?.id;
-  check('workflow created from template', !!newWf && st.agents.filter((a) => a.workflow_id === newWf && !a.archived).length === 3);
+  check('workflow created from template', !!newWf && st.agents.filter((a) => a.workflow_id === newWf && !a.archived && a.kind !== 'cloud').length === 3);
   check('switched to the new tab', (await d.getAttribute('.wft.on', 'data-wf')) === newWf);
-  const nodes = await d.$$eval('#nodes .node', (els) => els.map((e) => e.dataset.id));
+  const nodes = (await d.$$eval('#nodes .node', (els) => els.map((e) => e.dataset.id))).filter((id) => !id.startsWith('cloud-')); // a ☁ Cloud worker also joins when cloud is connected
   check('flow shows only this workflow (Chief + 2 agents)', nodes.length === 3 && nodes.some((n) => n.startsWith('chief-')), nodes.join(','));
   // bridge to Main
   await d.click(`.wft.on [data-wf-menu]`); await d.waitForTimeout(400);
