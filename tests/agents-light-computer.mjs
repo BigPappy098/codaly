@@ -1,7 +1,8 @@
-import { api, state, sleep, waitFor, check, finish, launch, db as openDb, docker, chromium as getChromium, OUT, BASE } from './lib.mjs';
+import { api, state, sleep, waitFor, check, finish, launch, db as openDb, docker, chromium as getChromium, OUT, BASE, sandbox } from './lib.mjs';
+const SB = await sandbox();
 const out = OUT + '/';
 
-const { agent } = await api('/api/agents', { name: 'Light Test', role: 'Temporary test agent', icon: '🪶', model: 'haiku', computer: 'light', parent_id: 'chief' });
+const { agent } = await api('/api/agents', { name: 'Light Test', role: 'Temporary test agent', icon: '🪶', model: 'haiku', computer: 'light', parent_id: SB.chief });
 const id = agent.id, cn = `relay-ws-${id}`;
 try {
   check('new agent defaults to light mode', agent.ws_mode === 'light' && agent.workstation === 'isolated');
@@ -48,4 +49,5 @@ finally {
   await api(`/api/agents/${id}`, null, 'DELETE'); await sleep(2500);
   check('retire removes the computer and its files', !docker('ps', '-a', '-q', '-f', `name=${cn}`) && !docker('volume', 'ls', '-q', '-f', `name=${cn}`));
 }
+await SB.cleanup();
 finish();

@@ -1,12 +1,13 @@
 // Real agents (Haiku): a sub-agent on a light computer makes files and shares them; the cards must reach
 // the requester's chat (not only the maker's). Then the dashboard is checked on desktop and phone.
-import { api, state, waitFor, check, finish, launch, OUT, BASE } from './lib.mjs';
+import { api, state, waitFor, check, finish, launch, OUT, BASE, sandbox } from './lib.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ROOT } from './lib.mjs';
+const SB = await sandbox();
 
 const events = async (id) => (await fetch(`${BASE}/api/agents/${id}/events`)).json();
-const lead = (await api('/api/agents', { name: 'Files Lead', role: 'Test lead', icon: '🧪', model: 'haiku', computer: 'host', parent_id: 'chief' })).agent;
+const lead = (await api('/api/agents', { name: 'Files Lead', role: 'Test lead', icon: '🧪', model: 'haiku', computer: 'host', parent_id: SB.chief })).agent;
 let maker = null;
 try {
   const { task } = await api(`/api/agents/${lead.id}/message`, { text: `File test. Create ONE standing helper agent named "Maker" (model haiku, computer light). Delegate this to it, word for word: "On your computer create these four files in /home/agent/out: report.md (a short markdown report with a heading and 3 bullet points about otters), data.csv (columns name,length_cm,weight_kg with 5 otter species), page.html (a small styled HTML page titled Otters), chart.svg (a simple SVG bar chart of the weights). Then call share_file once for each of the four files. Reply 'shared' when done." When Maker reports back, reply "ok".` });
@@ -29,7 +30,7 @@ try {
   for (const [w, h, tag, mobile] of [[1440, 900, 'desk', false], [390, 844, 'phone', true]]) {
     const p = await browser.newPage({ viewport: { width: w, height: h }, ...(mobile ? { isMobile: true, hasTouch: true, deviceScaleFactor: 2 } : {}) });
     p.on('pageerror', (e) => errors.push(e.message));
-    await p.goto(`${BASE}/?agent=${lead.id}&view=chat`); await p.waitForTimeout(2500);
+    await p.goto(`${BASE}/?wf=${SB.wf}&agent=${lead.id}&view=chat`); await p.waitForTimeout(2500);
     const cards = await p.locator('#feed .fcard').count();
     check(`${tag}: file cards render in the Lead's chat`, cards >= 4, `${cards} cards`);
     check(`${tag}: consecutive files grouped into one block`, await p.locator('#feed .files').count() === 1, `${await p.locator('#feed .files').count()} blocks`);
@@ -53,4 +54,5 @@ finally {
   const s = await state(); const tasks = s.tasks.filter((t) => [lead.id, maker?.id].includes(t.agent_id)).map((t) => t.id);
   for (const id of tasks) fs.rmSync(path.join(ROOT, 'workspaces', '_shared', 'outputs', `task-${id}`), { recursive: true, force: true });
 }
+await SB.cleanup();
 finish();

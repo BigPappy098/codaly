@@ -1,9 +1,10 @@
 // End-to-end test of cloud workers against tests/mock-routine-api.mjs (no real cloud, no AI usage).
 // Relay must run with RELAY_CLOUD_API=http://127.0.0.1:4799 for this test.
-import { backupCloudSettings, api, state, sleep, waitFor, check, finish, BASE } from './lib.mjs';
+import { backupCloudSettings, api, state, sleep, waitFor, check, finish, BASE, sandbox } from './lib.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ROOT } from './lib.mjs';
+const SB = await sandbox();
 
 const before = (await state()).cloud;
 const restoreCloud = backupCloudSettings();
@@ -35,7 +36,7 @@ try {
 
   // a real-shaped job with progress, a question and a file
   // a cloud worker is created on demand, like the Chief would
-  const cw = (await api('/api/agents', { name: 'CSV job', role: 'Mock cloud job', computer: 'cloud', parent_id: 'chief', task: 'Build me a small CSV report (mock).' })).agent;
+  const cw = (await api('/api/agents', { name: 'CSV job', role: 'Mock cloud job', computer: 'cloud', parent_id: SB.chief, task: 'Build me a small CSV report (mock).' })).agent;
   check('creating a cloud worker on demand works', cw?.kind === 'cloud');
   const job = await waitFor(async () => (await state()).tasks.find((t) => t.agent_id === cw.id)?.id, 10000);
   const q = await waitFor(async () => (await state()).approvals.find((a) => a.agent_id === cw.id), 60000);
@@ -67,4 +68,5 @@ finally {
   const s = await state();
   check('cleanup: cloud workers removed when disconnected', before?.enabled || !s.agents.some((a) => a.kind === 'cloud' && !a.archived));
 }
+await SB.cleanup();
 finish();

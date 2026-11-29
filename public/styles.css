@@ -595,3 +595,21 @@ dialog::backdrop{background:#02030680;backdrop-filter:blur(6px)}
 @media (max-width:760px){.effort-grid{grid-template-columns:1fr 1fr}}
 
 .st.waiting{background:#38e0ff1a;color:var(--cyan)}
+
+/* ───────── phones & tablets: no live blur ─────────
+   Animated blurred background shapes and backdrop blur made iPhone Safari stall for
+   hundreds of ms per keystroke. Same look, painted statically. */
+@media (max-width:760px), (pointer:coarse), (prefers-reduced-transparency:reduce){
+  *, *::before, *::after{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}
+  .bg i{display:none}
+  .bg{background:radial-gradient(90% 60% at 10% 0%,#1d1640 0%,transparent 60%),radial-gradient(80% 60% at 100% 20%,#0c2a33 0%,transparent 55%),radial-gradient(120% 80% at 50% -10%,#0d1122 0%,var(--bg) 60%)}
+  .topbar{background:#090b13}
+  .tabbar{background:#080a11}
+  .composer{background:var(--bg)}
+  .flow-tools,.legend{background:#0b0d16}
+  .ap{background:linear-gradient(160deg,#2b1e08,#15100a)}
+  .menu{background:#141826}
+  .toast{background:#1a1e2e}
+  .scrim{background:#020306b3}
+  dialog::backdrop{background:#020306b3}
+}

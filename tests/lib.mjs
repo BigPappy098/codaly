@@ -49,3 +49,9 @@ export function backupCloudSettings() {
     await api('/api/cloud/check', { publicUrl: '' }).catch(() => {}); // nudge the server; settings are read fresh on each use
   };
 }
+
+// Tests run in a throwaway workflow so they never touch the user's real chats; cleanup() deletes it.
+export async function sandbox() {
+  const { workflow } = await api('/api/workflows', { name: 'Test sandbox', icon: '🧪', template_id: 'tpl-blank' });
+  return { wf: workflow.id, chief: `chief-${workflow.id}`, cleanup: () => api(`/api/workflows/${workflow.id}`, null, 'DELETE') };
+}

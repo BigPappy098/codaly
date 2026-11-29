@@ -1,18 +1,19 @@
-import { api, state, sleep, waitFor, check, finish, launch, db as openDb, docker, chromium as getChromium, OUT, BASE } from './lib.mjs';
+import { api, state, sleep, waitFor, check, finish, launch, db as openDb, docker, chromium as getChromium, OUT, BASE, sandbox } from './lib.mjs';
+const SB = await sandbox();
 const out = OUT + '/';
 
 // clean leftovers from earlier runs, then create a temporary agent + a fake pending approval (display only)
 const db = openDb();
 db.prepare(`DELETE FROM approvals WHERE id='demo-ap'`).run();
 for (const a of (await (await fetch(BASE + '/api/state')).json()).agents) if (a.name === 'Demo Scout' && !a.archived) await api(`/api/agents/${a.id}`, null, 'DELETE');
-const { agent } = await api('/api/agents', { name: 'Demo Scout', role: 'Temporary UI test agent', icon: '🧭', model: 'haiku', workstation: 'isolated', parent_id: 'chief' });
+const { agent } = await api('/api/agents', { name: 'Demo Scout', role: 'Temporary UI test agent', icon: '🧭', model: 'haiku', workstation: 'isolated', parent_id: SB.chief });
 db.prepare(`INSERT INTO approvals(id,agent_id,kind,tool,input,status,ts) VALUES('demo-ap',?,'permission','Bash',?,'pending',?)`).run(agent.id, JSON.stringify({ command: 'curl -s https://example.com/report.csv -o report.csv' }), Date.now());
 
 try {
 const browser = await launch();
 const p = await browser.newPage({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
 const errors = []; p.on('pageerror', (e) => errors.push(e.message));
-await p.goto(BASE + '/?view=flow'); await p.waitForTimeout(1600);
+await p.goto(BASE + `/?wf=${SB.wf}&view=flow`); await p.waitForTimeout(1600);
 await p.screenshot({ path: `${out}mt-1-flow-approval.png` });
 check('approval banner visible', await p.locator('.ap').isVisible());
 check('approval starts compact (buttons hidden)', !(await p.locator('.ap .acts').isVisible()));
@@ -47,7 +48,7 @@ check('sheet closed after Message', await p.locator('#agent-panel.open').count()
 await p.screenshot({ path: `${out}mt-3-chat.png` });
 
 // agent strip switch
-await p.locator('#strip button[data-id="chief"]').tap(); await p.waitForTimeout(500);
+await p.locator(`#strip button[data-id="${SB.chief}"]`).tap(); await p.waitForTimeout(500);
 check('strip switches chat to Chief', (await p.textContent('#chat-who')).includes('Chief'));
 
 // model menu from chat header
@@ -85,4 +86,5 @@ finally {
   db.prepare(`DELETE FROM approvals WHERE id='demo-ap'`).run();
   await api(`/api/agents/${agent.id}`, null, 'DELETE');
 }
+await SB.cleanup();
 finish();
