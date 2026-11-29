@@ -19,6 +19,9 @@ const CHIEF_HUE = 82;
 const hue = (a) => (a?.id === 'chief' ? CHIEF_HUE : a?.hue ?? 200);
 const MODELS = [['haiku', 'Haiku', 'Fastest, lightest on usage'], ['sonnet', 'Sonnet', 'Balanced: the default'], ['opus', 'Opus', 'Strong reasoning, uses more'], ['fable', 'Fable', 'Most capable. Falls back automatically when its allowance runs out']];
 const modelLabel = (a) => (a.model === 'fable' && a.effective_model && a.effective_model !== 'fable' ? `fable→${a.effective_model}` : a.model);
+const computerOf = (a) => (a.workstation === 'host' ? 'host' : a.ws_mode === 'desktop' ? 'desktop' : 'light');
+const COMPUTERS = [['light', '◫ Light'], ['desktop', '▣ Desktop'], ['host', '⌂ This machine']];
+const computerLabel = (a) => ({ host: '⌂ this machine', desktop: '▣ desktop computer', light: '◫ light computer' })[computerOf(a)];
 const nameOf = (id) => (id === 'user' ? 'You' : id === 'scheduler' ? '⏰ Schedule' : S.agents.get(id)?.name || id);
 const ago = (ts) => { const s = (Date.now() - ts) / 1000; return s < 45 ? 'just now' : s < 3600 ? `${Math.round(s / 60)}m ago` : s < 86400 ? `${Math.round(s / 3600)}h ago` : `${Math.round(s / 86400)}d ago`; };
 const live = () => [...S.agents.values()].filter((a) => !a.archived);
@@ -217,7 +220,7 @@ function nodeHTML(a) {
   const status = a.archived ? 'retired' : a.status;
   const act = a.activity || (a.archived ? '' : a.status === 'idle' ? 'ready' : '');
   const ws = a.workstation === 'host' ? '<span class="wsd host" title="Works on this machine">⌂</span>'
-    : `<span class="wsd ${a.ws_status}" title="Own computer: ${({ running: 'awake', booting: 'booting', sleeping: 'asleep', none: 'not created yet' })[a.ws_status] || ''}">▣</span>`;
+    : `<span class="wsd ${a.ws_status}" title="${a.ws_mode === 'desktop' ? 'Desktop' : 'Light'} computer: ${({ running: 'awake', booting: 'booting', sleeping: 'asleep', none: 'not created yet' })[a.ws_status] || ''}">${a.ws_mode === 'desktop' ? '▣' : '◫'}</span>`;
   const screen = a.ws_status === 'running' && !a.archived ? `<div class="screen"><img data-screen="${esc(a.id)}" alt="" ${S.screens[a.id] ? `src="${S.screens[a.id]}"` : ''}><span class="live">● LIVE</span></div>` : '';
   return `<div class="card"><div class="in">
     <div class="nh"><div class="av" style="--h:${hue(a)}">${esc(a.icon)}</div>
@@ -460,7 +463,8 @@ async function refreshScreens() {
   const ids = [...new Set(imgs.map((i) => i.dataset.screen))];
   await Promise.all(ids.map(async (id) => {
     try {
-      const r = await fetch(`/api/agents/${encodeURIComponent(id)}/screen.jpg?w=480&t=${Date.now()}`); if (!r.ok) return;
+      const w = Math.max(480, ...imgs.filter((i) => i.dataset.screen === id).map((i) => Number(i.dataset.w) || 0));
+      const r = await fetch(`/api/agents/${encodeURIComponent(id)}/screen.jpg?w=${w}&t=${Date.now()}`); if (!r.ok) return;
       const url = URL.createObjectURL(await r.blob()); const old = S.screens[id];
       S.screens[id] = url; $$(`img[data-screen="${CSS.escape(id)}"]`).forEach((i) => (i.src = url));
       if (old) setTimeout(() => URL.revokeObjectURL(old), 2000);
@@ -632,7 +636,7 @@ function renderPanel(force) {
     <div class="hero" style="--h:${hue(a)}"><div class="av" style="--h:${hue(a)}">${esc(a.icon)}</div>
       <div class="meta"><h3>${esc(a.name)}</h3>
         <div class="sub"><span class="st ${a.status}">${a.archived ? 'retired' : a.status === 'waiting' ? 'needs you' : esc(a.status)}</span>
-          <span>${a.kind === 'oneoff' ? 'one-off' : esc(a.kind)}</span><span>${a.workstation === 'host' ? '⌂ this machine' : '▣ own computer'}</span></div></div>
+          <span>${a.kind === 'oneoff' ? 'one-off' : esc(a.kind)}</span><span>${computerLabel(a)}</span></div></div>
       ${overlayPanel() ? '<button class="icon-btn" data-act="close" aria-label="Close">✕</button>' : ''}</div>
     <div class="hero-actions">
       ${overlayPanel() && !a.archived ? '<button class="btn primary sm" data-act="message">💬 Message</button>' : ''}
@@ -713,20 +717,26 @@ function renderSchedules() {
 
 function renderComputer(force) {
   const a = S.agents.get(S.selected); const host = $('#tab-computer'); if (!a || S.tab !== 'computer') return;
-  const key = `${a.id}|${a.workstation}|${a.ws_status}|${S.viewOnly}|${a.archived}`;
+  const key = `${a.id}|${a.workstation}|${a.ws_mode}|${a.ws_status}|${S.viewOnly}|${a.archived}`;
   if (!force && host.dataset.key === key) return; host.dataset.key = key;
-  const isolated = a.workstation === 'isolated';
+  const isolated = a.workstation === 'isolated'; const light = a.ws_mode !== 'desktop';
   const label = { running: 'Awake', booting: 'Booting…', sleeping: 'Asleep', none: 'Not created yet' }[a.ws_status] || '';
   let view = '';
-  if (isolated && a.ws_status === 'running') {
+  if (isolated && light && a.ws_status === 'running') {
+    view = `<div class="monitor"><img data-screen="${esc(a.id)}" data-w="1000" alt="Live view of ${esc(a.name)}'s browser" ${S.screens[a.id] ? `src="${S.screens[a.id]}"` : ''} style="width:100%;height:100%;object-fit:contain;display:block"></div>
+      <div class="row-actions" style="margin-top:10px"><button class="btn" data-cmp="desktop">▣ Switch to desktop to take control</button></div>
+      <p class="note">Live view of its headless browser. Switch to desktop when you need to log in to a site for it. Logins carry over when you switch back.</p>`;
+  } else if (isolated && a.ws_status === 'running') {
     const src = `/ws/${encodeURIComponent(a.id)}/vnc/vnc_lite.html?path=${encodeURIComponent(`ws/${a.id}/vnc/websockify`)}&autoconnect=true&scale=true`;
     view = `<div class="monitor ${S.viewOnly ? '' : 'control'}"><iframe src="${S.viewOnly ? `${src}&view_only=1` : src}" title="${esc(a.name)} screen" allow="clipboard-read; clipboard-write"></iframe></div>
       <div class="row-actions" style="margin-top:10px"><button class="btn ${S.viewOnly ? '' : 'primary'}" data-cmp="control">${S.viewOnly ? '🖱 Take control' : '✋ Hand back'}</button><a class="btn" href="${src}" target="_blank" rel="noopener" style="text-decoration:none">⤢ Full screen</a></div>
-      <p class="note">Take control to log in to sites for the agent. Logins stay on its computer. ${S.viewOnly ? '' : '<b style="color:var(--lime)">You have the mouse and keyboard.</b>'}</p>`;
+      <p class="note">Take control to log in to sites for the agent. Logins stay on its computer. ${S.viewOnly ? '' : '<b style="color:var(--lime)">You have the mouse and keyboard.</b>'}</p>
+      <div class="row-actions" style="margin-top:6px"><button class="btn sm" data-cmp="light">◫ Done: back to light (saves memory)</button></div>`;
   } else if (isolated) view = `<div class="monitor off"><div><div class="big">▣</div>${a.ws_status === 'booting' ? 'Booting up…' : 'Asleep. It boots when the agent first uses its browser or desktop.'}</div></div>`;
   host.innerHTML = `
-    <label class="f"><span>Where ${esc(a.name)} works</span>${seg('workstation', [['isolated', '▣ Own computer'], ['host', '⌂ This machine']], a.workstation)}</label>
-    ${isolated ? `<div class="kv"><span>status</span><b class="ws-${a.ws_status}">${label}</b><span>system</span><b>Debian desktop · Chromium · sudo</b><span>shared</span><b>/shared ↔ ${esc(S.limits.shared || '')}</b></div>
+    <label class="f"><span>Where ${esc(a.name)} works</span>${seg('computer', COMPUTERS, computerOf(a))}</label>
+    <p class="note" style="margin-top:6px">${{ light: 'Its own isolated computer with a headless browser. About a third of the memory of a desktop.', desktop: 'Its own isolated computer with a full desktop you can watch and take over.', host: 'Works directly on this machine, with your real files.' }[computerOf(a)]}</p>
+    ${isolated ? `<div class="kv"><span>status</span><b class="ws-${a.ws_status}">${label}</b><span>system</span><b>Debian · Chromium${light ? ' (headless)' : ' · desktop'} · sudo</b><span>shared</span><b>/shared ↔ ${esc(S.limits.shared || '')}</b></div>
       <div class="row-actions">${a.ws_status === 'running' ? '<button class="btn sm" data-cmp="sleep">☾ Sleep</button>' : '<button class="btn sm" data-cmp="wake">☀ Wake</button>'}<button class="btn danger sm" data-cmp="wipe">Wipe</button></div>${view}`
     : `<div class="hostbox"><b>⌂ Works directly on this machine</b><p>Real files, real programs. Edits and commands need your approval unless the agent is <i>Trusted</i>. It browses with its own headless Chromium. Team folder: <code>${esc(S.limits.shared || '')}</code></p></div>`}
     <p class="note">Computers sleep after ${S.settings.idleMinutes || 10} idle minutes. Files on them persist.</p>`;
@@ -736,8 +746,16 @@ function renderComputer(force) {
 $('#tab-computer').addEventListener('click', async (e) => {
   const a = S.agents.get(S.selected);
   const sb = e.target.closest('.seg button');
-  if (sb && sb.dataset.v !== a.workstation) { try { await patchAgent(a.id, { workstation: sb.dataset.v }); } catch (err) { toast(err.message, true); } return; }
+  if (sb && sb.dataset.v !== computerOf(a)) {
+    const v = sb.dataset.v;
+    try { await patchAgent(a.id, v === 'host' ? { workstation: 'host' } : { workstation: 'isolated', ws_mode: v }); toast(`${a.name} → ${sb.textContent.trim()}`); } catch (err) { toast(err.message, true); }
+    return;
+  }
   const act = e.target.closest('[data-cmp]')?.dataset.cmp; if (!act) return;
+  if (act === 'desktop' || act === 'light') {
+    try { await api(`/api/agents/${encodeURIComponent(a.id)}/computer`, { method: 'POST', body: { action: 'mode', mode: act, wake: true } }); S.viewOnly = act === 'desktop' ? false : S.viewOnly; } catch (err) { toast(err.message, true); }
+    return;
+  }
   if (act === 'control') { S.viewOnly = !S.viewOnly; return renderComputer(true); }
   if (act === 'wipe' && !confirm(`Wipe ${a.name}'s computer? Everything on it (files, logins) is deleted.`)) return;
   try { await api(`/api/agents/${encodeURIComponent(a.id)}/computer`, { method: 'POST', body: { action: act } }); } catch (err) { toast(err.message, true); }
@@ -833,7 +851,7 @@ function renderSettings() {
     </section>
     <section><h3>✦ New agents</h3>
       <label class="f"><span>Default model</span>${seg('defaultModel', MODELS.map(([v, l]) => [v, l]), S.settings.defaultModel)}</label>
-      <label class="f"><span>Default computer</span>${seg('defaultComputer', [['isolated', '▣ Own computer'], ['host', '⌂ This machine']], S.settings.defaultComputer)}</label>
+      <label class="f"><span>Default computer</span>${seg('defaultComputerChoice', COMPUTERS, S.settings.defaultComputer === 'host' ? 'host' : S.settings.defaultComputerMode || 'light')}</label>
       <label class="f"><span>When Fable runs out, use</span>${seg('fableFallback', [['opus', 'Opus'], ['sonnet', 'Sonnet'], ['haiku', 'Haiku']], S.settings.fableFallback)}</label>
       <p class="note">Fable: ${S.models?.fableAvailable ? '<b style="color:var(--mint)">available</b>' : `<b style="color:var(--amber)">used up until ${new Date(S.models?.fableUntil).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</b>. Fable agents use the fallback until then.`}</p>
     </section>
@@ -870,6 +888,7 @@ $('#settings').addEventListener('click', async (e) => {
     const sg = sb.closest('.seg'); $$('button', sg).forEach((x) => x.classList.toggle('on', x === sb));
     try {
       if (sg.dataset.name.startsWith('chief-')) await patchAgent('chief', { [sg.dataset.name.slice(6)]: sb.dataset.v });
+      else if (sg.dataset.name === 'defaultComputerChoice') await api('/api/settings', { method: 'POST', body: sb.dataset.v === 'host' ? { defaultComputer: 'host' } : { defaultComputer: 'isolated', defaultComputerMode: sb.dataset.v } });
       else await api('/api/settings', { method: 'POST', body: { [sg.dataset.name]: sb.dataset.v } });
       toast('Saved');
     } catch (err) { toast(err.message, true); }
@@ -886,7 +905,8 @@ const dlg = $('#dlg-new'), fnew = $('#form-new');
 $$('.seg', fnew).forEach((s) => s.addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) $$('button', s).forEach((x) => x.classList.toggle('on', x === b)); }));
 function openNewAgent(parent = 'chief') {
   fnew.reset();
-  for (const [name, v] of [['model', S.settings.defaultModel], ['workstation', S.settings.defaultComputer], ['kind', 'standing'], ['autonomy', 'ask']]) {
+  const defComp = S.settings.defaultComputer === 'host' ? 'host' : S.settings.defaultComputerMode || 'light';
+  for (const [name, v] of [['model', S.settings.defaultModel], ['computer', defComp], ['kind', 'standing'], ['autonomy', 'ask']]) {
     const sg = $(`.seg[data-name="${name}"]`, fnew); if (sg && v) $$('button', sg).forEach((x) => x.classList.toggle('on', x.dataset.v === v));
   }
   $('#new-parent').innerHTML = treeOrder(live()).map(([a, d]) => `<option value="${esc(a.id)}" ${a.id === parent ? 'selected' : ''}>${'  '.repeat(d)}${esc(a.icon)} ${esc(a.name)}</option>`).join('');

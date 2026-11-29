@@ -47,7 +47,7 @@ const TOOLS = [
         icon: { type: 'string', description: 'A single emoji for the dashboard.' },
         model: { type: 'string', enum: ['haiku', 'sonnet', 'opus', 'fable'], description: 'Default per the user\'s settings. haiku: simple/fast jobs. sonnet: most work. opus: hard reasoning. fable: the most capable, for the hardest work (falls back automatically when its allowance runs out).' },
         kind: { type: 'string', enum: ['standing', 'oneoff'] },
-        workstation: { type: 'string', enum: ['isolated', 'host'], description: 'isolated (default): the agent gets its own sandboxed Linux computer with a desktop and browser that the user can watch. Safe for browsing, installing and experimenting. host: the agent works directly on the user\'s real machine and files. Use only when the job needs the user\'s local files or apps.' },
+        computer: { type: 'string', enum: ['light', 'desktop', 'host'], description: 'light (default): its own sandboxed Linux computer with a headless browser; cheap on memory; best for web, research and code. desktop: the same plus a full desktop the user can watch and take over; only for GUI apps or when the user must log in. host: works directly on the user\'s real machine and files; only when the job needs them.' },
       },
       required: ['name', 'role'],
     },

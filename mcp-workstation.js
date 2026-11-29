@@ -5,12 +5,15 @@ import readline from 'node:readline';
 import { spawn } from 'node:child_process';
 
 const C = process.env.RELAY_CONTAINER;
-// Ask Relay to wake this agent's computer (boots it on first use).
-async function wake() {
+// Ask Relay to wake this agent's computer (boots it on first use), optionally switching its mode.
+async function wake(mode) {
   const r = await fetch(`${process.env.RELAY_URL}/internal/computer`, { method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-relay-token': process.env.RELAY_TOKEN, 'x-relay-agent': process.env.RELAY_AGENT_ID }, body: '{}' });
-  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'Could not start your computer');
+    headers: { 'content-type': 'application/json', 'x-relay-token': process.env.RELAY_TOKEN, 'x-relay-agent': process.env.RELAY_AGENT_ID }, body: JSON.stringify(mode ? { mode } : {}) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || 'Could not start your computer');
+  return j;
 }
+const DESKTOP_TOOLS = new Set(['screenshot', 'click', 'type', 'key', 'scroll', 'launch']);
 const W = 1440, H = 900;
 
 function dexec(args, { input, timeoutMs = 120000, binary = false } = {}) {
@@ -45,6 +48,8 @@ const TOOLS = [
   { name: 'type', description: 'Type text with the keyboard into the focused window.', inputSchema: { type: 'object', properties: { text: { type: 'string' }, screenshot_after: { type: 'boolean' } }, required: ['text'] } },
   { name: 'key', description: 'Press keys / shortcuts, e.g. "Enter", "ctrl+l", "ctrl+shift+t", "alt+F4". Space-separate for a sequence.', inputSchema: { type: 'object', properties: { keys: { type: 'string' }, screenshot_after: { type: 'boolean' } }, required: ['keys'] } },
   { name: 'scroll', description: 'Scroll at a position.', inputSchema: { type: 'object', properties: { x: { type: 'number' }, y: { type: 'number' }, direction: { type: 'string', enum: ['up', 'down', 'left', 'right'] }, amount: { type: 'number', description: 'Wheel clicks, default 5.' }, screenshot_after: { type: 'boolean' } }, required: ['direction'] } },
+  { name: 'use_desktop', description: 'Switch your computer to DESKTOP mode: a full desktop the user can watch and take over, needed for screenshot/click/type/key/scroll/launch. Costs about 3x the memory of light mode. Files and browser logins are kept, but the browser restarts.', inputSchema: { type: 'object', properties: {} } },
+  { name: 'use_light', description: 'Switch your computer back to LIGHT mode (headless browser, no desktop) to save memory. Files and browser logins are kept.', inputSchema: { type: 'object', properties: {} } },
   { name: 'launch', description: 'Start a GUI app in the background on your desktop, e.g. "xterm" or "chromium https://example.com".', inputSchema: { type: 'object', properties: { command: { type: 'string' } }, required: ['command'] } },
 ];
 
@@ -92,7 +97,16 @@ readline.createInterface({ input: process.stdin }).on('line', async (line) => {
   if (method === 'ping') return send({ jsonrpc: '2.0', id, result: {} });
   if (method === 'tools/list') return send({ jsonrpc: '2.0', id, result: { tools: TOOLS } });
   if (method === 'tools/call') {
-    try { await wake(); return send({ jsonrpc: '2.0', id, result: { content: await runTool(params.name, params.arguments || {}) } }); }
+    try {
+      const name = params.name;
+      if (name === 'use_desktop' || name === 'use_light') {
+        const j = await wake(name === 'use_desktop' ? 'desktop' : 'light');
+        return send({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: j.switched ? `Your computer is now in ${j.mode} mode. If a browser tool fails once, just retry it.` : `Already in ${j.mode} mode.` }] } });
+      }
+      const j = await wake();
+      if (j.mode !== 'desktop' && DESKTOP_TOOLS.has(name)) throw new Error('Your computer is in LIGHT mode (no desktop). Use the browser_* tools for websites, or call use_desktop first if you really need a GUI.');
+      return send({ jsonrpc: '2.0', id, result: { content: await runTool(name, params.arguments || {}) } });
+    }
     catch (e) { return send({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: `Error: ${e.message}` }], isError: true } }); }
   }
   send({ jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${method}` } });

@@ -18,7 +18,8 @@ const PORT = Number(process.env.PORT) || 4777;
 const HOST = process.env.HOST || '127.0.0.1';
 const CLAUDE = process.env.CLAUDE_BIN || 'claude';
 const MAX_AGENTS = Number(process.env.MAX_AGENTS) || 30;
-const AGENT_MB = 450, COMPUTER_MB = 1000; // rough memory cost of one agent process / one awake computer
+const AGENT_MB = 450; // rough memory cost of one agent process
+const COMPUTER_MB = { light: 300, desktop: 800 }; // rough cost of one awake computer, by mode (measured ~240 / ~760 MB)
 const WS_IMAGE = process.env.WS_IMAGE || 'relay-workstation:1';
 const MAX_DEPTH = 6;
 const DATA = path.join(ROOT, 'data');
@@ -79,6 +80,7 @@ CREATE TABLE IF NOT EXISTS schedules(
 CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT);
 `);
 try { db.exec(`ALTER TABLE agents ADD COLUMN workstation TEXT DEFAULT 'isolated'`); } catch {}
+try { db.exec(`ALTER TABLE agents ADD COLUMN ws_mode TEXT DEFAULT 'light'`); } catch {}
 if (!db.prepare("SELECT v FROM kv WHERE k='mig_chief_host'").get()) { db.prepare("UPDATE agents SET workstation='host' WHERE id='chief'").run(); db.prepare("INSERT INTO kv(k,v) VALUES('mig_chief_host','1')").run(); }
 
 const q = (sql) => db.prepare(sql);
@@ -89,7 +91,7 @@ const kvSet = (k, v) => q('INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPD
 // Everything adjustable from the dashboard's Settings panel.
 const DEFAULT_SETTINGS = {
   paused: false,
-  defaultModel: 'sonnet', defaultComputer: 'isolated',
+  defaultModel: 'sonnet', defaultComputer: 'isolated', defaultComputerMode: 'light',
   fableFallback: 'opus', // used while Fable allowance is used up
   reserveMB: 700,        // memory always kept free for you
   maxParallel: 12,       // ceiling on agents running at once (memory decides below this)
@@ -162,15 +164,20 @@ function ensureWorkstation(id) {
   if (booting.has(id)) return booting.get(id);
   const p = (async () => {
     setWs(id, 'booting');
-    const ins = await run('docker', ['inspect', '-f', '{{.State.Running}}', cname(id)]);
+    const mode = getAgent(id)?.ws_mode === 'desktop' ? 'desktop' : 'light';
+    let ins = await run('docker', ['inspect', '-f', '{{.State.Running}} {{index .Config.Labels "relay.mode"}}', cname(id)]);
+    if (ins.code === 0 && (ins.stdout.trim().split(' ')[1] || 'desktop') !== mode) {
+      await run('docker', ['rm', '-f', cname(id)]); // switch mode: the home volume (files, browser profile) is kept
+      ins = { code: 1, stdout: '' };
+    }
     if (ins.code !== 0) {
-      const r = await run('docker', ['run', '-d', '--name', cname(id), '--hostname', id.slice(0, 40), '--label', 'relay=1',
+      const r = await run('docker', ['run', '-d', '--name', cname(id), '--hostname', id.slice(0, 40), '--label', 'relay=1', '--label', `relay.mode=${mode}`, '-e', `RELAY_MODE=${mode}`,
         '--memory', `${settings.computerMemMB}m`, '--shm-size', '256m', '--restart', 'no',
         '-e', `TZ=${Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'}`,
         '-v', `${cname(id)}:/home/agent`, '-v', `${SHARED}:/shared`,
         '-p', '127.0.0.1::6080', '-p', '127.0.0.1::9223', WS_IMAGE]);
       if (r.code) throw new Error(`Could not create computer: ${r.stderr.trim().slice(0, 300)}`);
-    } else if (ins.stdout.trim() !== 'true') {
+    } else if (!ins.stdout.startsWith('true')) {
       const r = await run('docker', ['start', cname(id)]);
       if (r.code) throw new Error(`Could not wake computer: ${r.stderr.trim().slice(0, 300)}`);
     }
@@ -178,7 +185,7 @@ function ensureWorkstation(id) {
     let ok = false;
     for (let i = 0; i < 80 && !ok; i++) { try { ok = (await fetch(`http://127.0.0.1:${ports.cdp}/json/version`)).ok; } catch {} if (!ok) await sleep(400); }
     if (!ok) throw new Error('Computer started but its browser did not come up.');
-    const info = { ...ports, lastUsed: now() };
+    const info = { ...ports, mode, lastUsed: now() };
     wsInfo.set(id, info); setWs(id, 'running');
     return info;
   })().catch((e) => { setWs(id, 'sleeping'); throw e; }).finally(() => booting.delete(id));
@@ -190,8 +197,9 @@ function memAvailMB() {
   try { const m = fs.readFileSync('/proc/meminfo', 'utf8').match(/MemAvailable:\s+(\d+)/); return m ? Number(m[1]) / 1024 : 4096; } catch { return 4096; }
 }
 const recentStarts = [], recentBoots = []; // memory not yet visible right after a start
-const recent = (arr, ms) => { while (arr.length && now() - arr[0] > ms) arr.shift(); return arr.length; };
-function spareMB() { return memAvailMB() - settings.reserveMB - recent(recentStarts, 15000) * AGENT_MB - recent(recentBoots, 30000) * COMPUTER_MB; }
+const recent = (arr, ms) => { while (arr.length && now() - (arr[0].at ?? arr[0]) > ms) arr.shift(); return arr.length; };
+const pendingBootMB = () => { recent(recentBoots, 30000); return recentBoots.reduce((s, b) => s + b.mb, 0); };
+function spareMB() { return memAvailMB() - settings.reserveMB - recent(recentStarts, 15000) * AGENT_MB - pendingBootMB(); }
 function usageThrottled() {
   const w = rateLimit?.unifiedWindows || {};
   return (w.five_hour?.utilization ?? 0) * 100 >= settings.throttle5h || (w.seven_day?.utilization ?? 0) * 100 >= settings.throttleWeek;
@@ -203,9 +211,23 @@ function canStartAgent() {
   if (spareMB() < AGENT_MB) return { ok: false, why: 'low memory' };
   return { ok: true };
 }
-function canBootComputer() {
+const modeOf = (id) => (getAgent(id)?.ws_mode === 'desktop' ? 'desktop' : 'light');
+function canBootComputer(mode = 'light') {
   if (wsInfo.size + booting.size === 0) return true;
-  return wsInfo.size + booting.size < settings.maxComputers && spareMB() >= COMPUTER_MB;
+  return wsInfo.size + booting.size < settings.maxComputers && spareMB() >= COMPUTER_MB[mode];
+}
+// Switch an agent's computer between light (headless) and desktop. Files and browser logins are kept.
+async function setComputerMode(id, mode) {
+  mode = mode === 'desktop' ? 'desktop' : 'light';
+  const a = getAgent(id); if (!a || a.ws_mode === mode) return false;
+  q('UPDATE agents SET ws_mode=? WHERE id=?').run(mode, id);
+  if (wsInfo.has(id) || wsState.get(id) === 'sleeping') {
+    await closeBrowser(id); wsInfo.delete(id); screenCache.delete(id);
+    await run('docker', ['stop', '-t', '10', cname(id)]); await run('docker', ['rm', '-f', cname(id)]); setWs(id, 'none');
+  }
+  pushAgent(id);
+  emit(id, 'system', { text: mode === 'desktop' ? 'Computer switched to desktop: watchable, and you can take control.' : 'Computer switched to light: headless browser, about a third of the memory.' });
+  return true;
 }
 let capacityWhy = '';
 function capacity() {
@@ -221,19 +243,33 @@ setInterval(() => { pump(); broadcast('capacity', capacity());
 
 // Called the first time an agent actually touches its computer (browser or desktop tool).
 async function acquireWorkstation(id) {
-  for (let i = 0; !wsInfo.has(id) && !booting.has(id) && !canBootComputer(); i++) {
+  for (let i = 0; !wsInfo.has(id) && !booting.has(id) && !canBootComputer(modeOf(id)); i++) {
     if (!freeAWorkstation() && i === 0) setStatus(id, 'working', 'Waiting for memory to boot its computer');
     if (i > 400) throw new Error('No computer became free in time.');
     await sleep(3000);
   }
-  if (!wsInfo.has(id)) { setStatus(id, 'working', 'Booting its computer…'); if (!booting.has(id)) recentBoots.push(now()); }
+  if (!wsInfo.has(id)) { setStatus(id, 'working', `Booting its ${modeOf(id)} computer…`); if (!booting.has(id)) recentBoots.push({ at: now(), mb: COMPUTER_MB[modeOf(id)] }); }
   const info = await ensureWorkstation(id);
   if (running.has(id)) setStatus(id, 'working', 'Computer ready');
   return info;
 }
+// Ask Chromium to close itself so it flushes cookies/logins to disk before the container stops.
+async function closeBrowser(id) {
+  const w = wsInfo.get(id); if (!w?.cdp) return;
+  try {
+    const { webSocketDebuggerUrl } = await (await fetch(`http://127.0.0.1:${w.cdp}/json/version`)).json();
+    await new Promise((resolve) => {
+      const ws = new WebSocket(webSocketDebuggerUrl); const t = setTimeout(resolve, 3000);
+      ws.onopen = () => ws.send(JSON.stringify({ id: 1, method: 'Browser.close' }));
+      ws.onclose = ws.onerror = () => { clearTimeout(t); resolve(); };
+    });
+    await sleep(800);
+  } catch {}
+}
 async function sleepWorkstation(id) {
+  await closeBrowser(id);
   wsInfo.delete(id); screenCache.delete(id);
-  await run('docker', ['stop', '-t', '5', cname(id)]);
+  await run('docker', ['stop', '-t', '10', cname(id)]);
   setWs(id, 'sleeping');
 }
 async function destroyWorkstation(id) {
@@ -247,7 +283,7 @@ async function syncWorkstations() {
   for (const line of r.stdout.trim().split('\n').filter(Boolean)) {
     const [name, state] = line.split(' '); const id = name.replace(/^relay-ws-/, '');
     if (!getAgent(id)) continue;
-    if (state === 'running') { wsInfo.set(id, { ...(await wsPorts(id)), lastUsed: now() }); wsState.set(id, 'running'); }
+    if (state === 'running') { wsInfo.set(id, { ...(await wsPorts(id)), mode: modeOf(id), lastUsed: now() }); wsState.set(id, 'running'); }
     else wsState.set(id, 'sleeping');
   }
 }
@@ -262,28 +298,54 @@ setInterval(() => {
 }, 60e3);
 
 const screenCache = new Map();
+async function cdpScreenshot(port, width) {
+  let list; try { list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json(); } catch { return null; }
+  const page = list.find((t) => t.type === 'page' && !t.url.startsWith('devtools://')); if (!page) return null;
+  return new Promise((resolve) => {
+    const ws = new WebSocket(page.webSocketDebuggerUrl); let n = 0; const pending = {};
+    const done = (v) => { clearTimeout(timer); try { ws.close(); } catch {} resolve(v); };
+    const timer = setTimeout(() => done(null), 8000);
+    const send = (method, params) => new Promise((r) => { const i = ++n; pending[i] = r; ws.send(JSON.stringify({ id: i, method, params })); });
+    ws.onmessage = (e) => { const m = JSON.parse(e.data); if (m.id && pending[m.id]) { pending[m.id](m); delete pending[m.id]; } };
+    ws.onerror = () => done(null);
+    ws.onopen = async () => {
+      try {
+        const v = (await send('Page.getLayoutMetrics')).result?.cssVisualViewport || {};
+        const vw = v.clientWidth || 1440, vh = v.clientHeight || 900;
+        const r = await send('Page.captureScreenshot', { format: 'jpeg', quality: 60, clip: { x: v.pageX || 0, y: v.pageY || 0, width: vw, height: vh, scale: Math.min(1, width / vw) } });
+        done(r.result?.data ? Buffer.from(r.result.data, 'base64') : null);
+      } catch { done(null); }
+    };
+  });
+}
 async function screenshot(id, width = 560) {
   const c = screenCache.get(id);
   if (c && now() - c.at < 2500 && c.width === width) return c.buf;
-  const r = await run('docker', ['exec', '-u', 'agent', '-e', 'DISPLAY=:1', cname(id), 'import', '-window', 'root', '-resize', `${width}x`, '-quality', '60', 'jpg:-'], { encoding: 'buffer', timeout: 15000 });
-  if (r.code || !r.stdout?.length) return null;
-  screenCache.set(id, { at: now(), buf: r.stdout, width });
-  return r.stdout;
+  const w = wsInfo.get(id); if (!w) return null;
+  let buf = null;
+  if (w.mode === 'light') buf = await cdpScreenshot(w.cdp, width);
+  else {
+    const r = await run('docker', ['exec', '-u', 'agent', '-e', 'DISPLAY=:1', cname(id), 'import', '-window', 'root', '-resize', `${width}x`, '-quality', '60', 'jpg:-'], { encoding: 'buffer', timeout: 15000 });
+    buf = r.code || !r.stdout?.length ? null : r.stdout;
+  }
+  if (buf) screenCache.set(id, { at: now(), buf, width });
+  return buf;
 }
 
 // ───────────────────────── agents ─────────────────────────
 const HUES = [195, 265, 330, 150, 25, 55, 290, 175, 0, 230, 110, 310];
-function createAgent({ name, role, instructions = '', icon, model, kind = 'standing', autonomy = 'ask', workstation = settings.defaultComputer, parent_id = 'chief', created_by = 'user', id }) {
+function createAgent({ name, role, instructions = '', icon, model, kind = 'standing', autonomy = 'ask', workstation = settings.defaultComputer, ws_mode = settings.defaultComputerMode, computer, parent_id = 'chief', created_by = 'user', id }) {
+  if (computer === 'host') workstation = 'host'; else if (computer === 'light' || computer === 'desktop') { workstation = 'isolated'; ws_mode = computer; }
   if (q('SELECT COUNT(*) n FROM agents WHERE archived=0').get().n >= MAX_AGENTS) throw new Error(`Team is at the ${MAX_AGENTS}-agent cap. Retire someone first.`);
   if (!name || !role) throw new Error('name and role are required');
   id = id || `${String(name).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 20) || 'agent'}-${crypto.randomBytes(2).toString('hex')}`;
   const n = q('SELECT COUNT(*) n FROM agents').get().n;
-  q(`INSERT INTO agents(id,name,icon,hue,role,instructions,model,parent_id,created_by,kind,autonomy,status,created_at,workstation)
-     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+  q(`INSERT INTO agents(id,name,icon,hue,role,instructions,model,parent_id,created_by,kind,autonomy,status,created_at,workstation,ws_mode)
+     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
     id, String(name).slice(0, 40), icon || '✦', HUES[n % HUES.length], String(role).slice(0, 200), instructions || '',
     MODELS.includes(model) ? model : settings.defaultModel, parent_id, created_by,
     kind === 'oneoff' ? 'oneoff' : kind === 'chief' ? 'chief' : 'standing', autonomy === 'trusted' ? 'trusted' : 'ask', 'idle', now(),
-    workstation === 'host' ? 'host' : 'isolated');
+    workstation === 'host' ? 'host' : 'isolated', ws_mode === 'desktop' ? 'desktop' : 'light');
   fs.mkdirSync(path.join(WORKSPACES, id), { recursive: true });
   const a = getAgent(id);
   broadcast('agent', publicAgent(a));
@@ -314,9 +376,9 @@ function systemPrompt(a) {
   const team = listAgents().map((x) => `  - ${x.id}: ${x.icon} ${x.name} [${x.workstation}] — ${x.role}${x.id === a.id ? ' (you)' : ''}`).join('\n');
   const manager = a.parent_id ? getAgent(a.parent_id) : null;
   const computer = a.workstation === 'isolated' ? `
-YOUR COMPUTER: you have your own isolated Linux computer (Debian desktop 1440x900, Chromium, Python, Node, git, ffmpeg; user "agent" with passwordless sudo, apt works). The user can watch its screen live.
+YOUR COMPUTER: you have your own isolated Linux computer (Debian, Chromium, Python, Node, git, ffmpeg; user "agent" with passwordless sudo, apt works). It is currently in ${a.ws_mode === 'desktop' ? 'DESKTOP mode: a full 1440x900 desktop the user can watch and take over' : 'LIGHT mode: headless Chromium with no desktop, which uses far less memory'}.
 - Websites: use the mcp__browser__* tools (browser_navigate, browser_snapshot, browser_click, browser_type, browser_fill_form, browser_take_screenshot, browser_tabs…). They drive the Chromium on your computer, and logins persist there.
-- Anything else: mcp__workstation__shell / read_file / write_file, and for GUI apps mcp__workstation__screenshot + click / type / key / scroll / launch.
+- Anything else: mcp__workstation__shell / read_file / write_file.${a.ws_mode === 'desktop' ? ' GUI apps: mcp__workstation__screenshot + click / type / key / scroll / launch. When you no longer need the desktop, call mcp__workstation__use_light to free memory.' : ' Desktop tools (screenshot/click/type/key/scroll/launch) need DESKTOP mode: call mcp__workstation__use_desktop only if you must operate a GUI app or the user needs to watch or log in. Files and browser logins are kept, but your browser session restarts.'}
 - Your home (/home/agent) persists between tasks. /shared is a folder shared with the whole team and the user (on the user's machine it is ${SHARED}).
 - You cannot access the user's own machine or files except through /shared. Your built-in file and shell tools are disabled. Use the workstation tools.
 - The computer sleeps when you're idle and wakes on your next task. Running programs stop then, but files remain.` : `
@@ -343,7 +405,7 @@ ${team}`;
 You are the CHIEF OF STAFF. The user talks to you directly. Your job:
 1. Understand what the user wants. Handle quick things yourself.
 2. For bigger or parallel work, build the team you need: create specialist agents with create_agent (reuse existing ones first), then delegate_task to them. Run independent work in parallel: create all the agents you need, then issue every independent delegate_task call together in ONE message (parallel tool calls), not one per turn, so they all start at the same moment.
-   Pick each agent's computer: workstation "isolated" (default: its own sandboxed desktop + browser; best for web work, research, trying software, anything risky) or "host" (the user's real machine; only when the job needs the user's local files, apps or services).
+   Pick each agent's computer with create_agent's "computer": "light" (default: its own sandboxed computer with a headless browser; best for web work, research and code), "desktop" (the same, plus a full desktop the user can watch; only for GUI apps, or when the user must log in or watch), or "host" (the user's real machine; only when the job needs the user's local files, apps or services).
    Agents and computers share this machine's memory. Relay runs as many as fit and queues the rest, so a few capable agents beat many.
 3. For recurring work ("every morning…", "check weekly…"), use schedule_task.
 4. When results come back, check them, combine them, and give the user a crisp report.
@@ -670,11 +732,13 @@ const routes = [
       model: MODELS.includes(b.model) ? b.model : a.model,
       autonomy: ['ask', 'trusted'].includes(b.autonomy) ? b.autonomy : a.autonomy,
       workstation: ['isolated', 'host'].includes(b.workstation) ? b.workstation : a.workstation,
+      ws_mode: ['light', 'desktop'].includes(b.ws_mode) ? b.ws_mode : a.ws_mode,
       parent_id: id === 'chief' ? null : (b.parent_id && getAgent(b.parent_id) && b.parent_id !== id ? b.parent_id : a.parent_id),
       allowed_tools: Array.isArray(b.allowed_tools) ? JSON.stringify(b.allowed_tools) : a.allowed_tools };
     q('UPDATE agents SET name=?,icon=?,role=?,instructions=?,model=?,autonomy=?,workstation=?,parent_id=?,allowed_tools=? WHERE id=?')
       .run(f.name, f.icon, f.role, f.instructions, f.model, f.autonomy, f.workstation, f.parent_id, f.allowed_tools, id);
     if (a.workstation === 'isolated' && f.workstation === 'host' && wsInfo.has(id)) sleepWorkstation(id);
+    if (f.ws_mode !== a.ws_mode) await setComputerMode(id, f.ws_mode);
     pushAgent(id); json(res, 200, { ok: true });
   }],
   ['POST', /^\/api\/agents\/([\w-]+)\/message$/, async (req, res, [id]) => {
@@ -688,8 +752,11 @@ const routes = [
   ['POST', /^\/api\/agents\/([\w-]+)\/computer$/, async (req, res, [id]) => {
     const b = await body(req); const a = getAgent(id);
     if (!a || a.workstation !== 'isolated') return json(res, 400, { error: 'This agent works on your machine, not an isolated computer.' });
-    if (b.action === 'wake') {
-      if (!wsInfo.has(id) && !canBootComputer() && !freeAWorkstation()) return json(res, 409, { error: 'Not enough free memory to boot another computer right now.' });
+    if (b.action === 'mode') {
+      await setComputerMode(id, b.mode);
+      if (b.wake) acquireWorkstation(id).catch((e) => emit(id, 'tool_error', { text: e.message }));
+    } else if (b.action === 'wake') {
+      if (!wsInfo.has(id) && !canBootComputer(modeOf(id)) && !freeAWorkstation()) return json(res, 409, { error: 'Not enough free memory to boot another computer right now.' });
       ensureWorkstation(id).catch((e) => emit(id, 'tool_error', { text: e.message }));
     } else if (b.action === 'sleep') {
       if (running.has(id)) return json(res, 409, { error: 'Agent is working. Stop it first.' });
@@ -730,6 +797,7 @@ const routes = [
     if (MODELS.includes(b.defaultModel)) settings.defaultModel = b.defaultModel;
     if (['opus', 'sonnet', 'haiku'].includes(b.fableFallback)) settings.fableFallback = b.fableFallback;
     if (['isolated', 'host'].includes(b.defaultComputer)) settings.defaultComputer = b.defaultComputer;
+    if (['light', 'desktop'].includes(b.defaultComputerMode)) settings.defaultComputerMode = b.defaultComputerMode;
     if (b.reset === true) settings = { ...DEFAULT_SETTINGS, paused: settings.paused };
     kvSet('settings', settings); broadcast('settings', settings); broadcast('models', modelStatus()); for (const x of listAgents()) if (x.model === 'fable') pushAgent(x.id); pump();
     json(res, 200, settings);
@@ -739,7 +807,7 @@ const routes = [
   ['GET', /^\/internal\/agents$/, (req, res) => json(res, 200, { agents: listAgents() })],
   ['POST', /^\/internal\/agents$/, async (req, res, _, __, caller) => {
     const b = await body(req);
-    const a = createAgent({ name: b.name, role: b.role, instructions: b.instructions, icon: b.icon, model: b.model, workstation: b.workstation,
+    const a = createAgent({ name: b.name, role: b.role, instructions: b.instructions, icon: b.icon, model: b.model, workstation: b.workstation, computer: b.computer,
       kind: b.kind === 'oneoff' ? 'oneoff' : 'standing', autonomy: caller.autonomy, parent_id: caller.id, created_by: caller.id });
     json(res, 200, { agent: a });
   }],
@@ -759,7 +827,9 @@ const routes = [
   }],
   ['POST', /^\/internal\/computer$/, async (req, res, _, __, caller) => {
     if (caller.workstation !== 'isolated') return json(res, 400, { error: 'You work on the host machine; you have no isolated computer.' });
-    await acquireWorkstation(caller.id); json(res, 200, { ok: true });
+    const b = await body(req);
+    const switched = b.mode ? await setComputerMode(caller.id, b.mode) : false;
+    await acquireWorkstation(caller.id); json(res, 200, { ok: true, mode: modeOf(caller.id), switched });
   }],
   ['GET', /^\/internal\/schedules$/, (req, res) => json(res, 200, { schedules: listSchedules() })],
   ['POST', /^\/internal\/schedules$/, async (req, res, _, __, caller) => {
