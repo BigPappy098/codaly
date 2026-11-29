@@ -93,6 +93,12 @@ const TOOLS = [
   },
   { name: 'list_schedules', description: 'List scheduled tasks.', inputSchema: { type: 'object', properties: {} } },
   { name: 'cancel_schedule', description: 'Cancel a scheduled task by id.', inputSchema: { type: 'object', properties: { id: { type: 'number' } }, required: ['id'] } },
+  { name: 'list_workflows', description: 'List the other workflows (separate teams) your workflow is bridged to and can send work to.', inputSchema: { type: 'object', properties: {} } },
+  {
+    name: 'message_workflow',
+    description: 'Chief only: hand a task to the Chief of another workflow you are bridged to. Asynchronous: the result comes back to you as a new message.',
+    inputSchema: { type: 'object', properties: { workflow_id: { type: 'string' }, title: { type: 'string' }, task: { type: 'string', description: 'Self-contained instructions.' } }, required: ['workflow_id', 'task'] },
+  },
   {
     name: 'approve',
     description: 'Internal permission gate. Not for direct use.',
@@ -131,6 +137,14 @@ async function runTool(name, args) {
     case 'cancel_schedule': {
       await call(`/internal/schedules/${args.id}/cancel`, {});
       return `Schedule #${args.id} cancelled.`;
+    }
+    case 'list_workflows': {
+      const { workflows } = await call('/internal/workflows', null, 'GET');
+      return workflows.map((w) => `- ${w.id} | ${w.icon} ${w.name}`).join('\n') || 'No bridges: your workflow works alone.';
+    }
+    case 'message_workflow': {
+      const { task } = await call('/internal/message_workflow', args);
+      return `Task #${task.id} sent across the bridge. The result will arrive as a new message to you. End your turn now if there is nothing else to do.`;
     }
     case 'retire_agent': {
       await call('/internal/retire', args);

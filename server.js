@@ -78,7 +78,15 @@ CREATE TABLE IF NOT EXISTS schedules(
   id INTEGER PRIMARY KEY AUTOINCREMENT, agent_id TEXT, task TEXT, every_min INTEGER, daily_at TEXT,
   once_at INTEGER, next_run INTEGER, last_run INTEGER, enabled INTEGER DEFAULT 1, created_by TEXT, created_at INTEGER);
 CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT);
+CREATE TABLE IF NOT EXISTS workflows(
+  id TEXT PRIMARY KEY, name TEXT, icon TEXT, hue INTEGER, archived INTEGER DEFAULT 0, sort INTEGER DEFAULT 0, created_at INTEGER);
+CREATE TABLE IF NOT EXISTS bridges(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, a TEXT, b TEXT, mode TEXT, created_at INTEGER);
+CREATE TABLE IF NOT EXISTS templates(
+  id TEXT PRIMARY KEY, name TEXT, description TEXT, icon TEXT, spec TEXT, builtin INTEGER DEFAULT 0, created_at INTEGER);
 `);
+try { db.exec(`ALTER TABLE agents ADD COLUMN workflow_id TEXT DEFAULT 'main'`); } catch {}
+if (!db.prepare("SELECT id FROM workflows WHERE id='main'").get()) db.prepare("INSERT INTO workflows(id,name,icon,hue,sort,created_at) VALUES('main','Main','♛',82,0,?)").run(Date.now());
 try { db.exec(`ALTER TABLE agents ADD COLUMN workstation TEXT DEFAULT 'isolated'`); } catch {}
 try { db.exec(`ALTER TABLE agents ADD COLUMN ws_mode TEXT DEFAULT 'light'`); } catch {}
 if (!db.prepare("SELECT v FROM kv WHERE k='mig_chief_host'").get()) { db.prepare("UPDATE agents SET workstation='host' WHERE id='chief'").run(); db.prepare("INSERT INTO kv(k,v) VALUES('mig_chief_host','1')").run(); }
@@ -123,8 +131,19 @@ delete settings.maxConcurrent;
 let rateLimit = kvGet('ratelimit', null);
 
 const getAgent = (id) => q('SELECT * FROM agents WHERE id=?').get(id);
-const listAgents = (all = false) => q(`SELECT * FROM agents ${all ? '' : 'WHERE archived=0'} ORDER BY created_at`).all();
+const listAgents = (all = false, wf = null) => q(`SELECT * FROM agents WHERE ${all ? '1' : 'archived=0'} ${wf ? 'AND workflow_id=?' : ''} ORDER BY created_at`).all(...(wf ? [wf] : []));
 const getTask = (id) => q('SELECT * FROM tasks WHERE id=?').get(id);
+
+// ── workflows: separate teams, each with its own Chief. Isolated unless bridged.
+const getWf = (id) => q('SELECT * FROM workflows WHERE id=?').get(id);
+const listWorkflows = () => q('SELECT * FROM workflows WHERE archived=0 ORDER BY sort, created_at').all();
+const chiefOf = (wf) => (wf === 'main' ? 'chief' : `chief-${wf}`);
+const wfOf = (agentOrId) => (typeof agentOrId === 'string' ? getAgent(agentOrId)?.workflow_id : agentOrId?.workflow_id) || 'main';
+const sharedDir = (wf) => (wf === 'main' ? SHARED : path.join(WORKSPACES, `_shared-${wf}`));
+const listBridges = () => q('SELECT * FROM bridges ORDER BY id').all();
+// can a workflow send work to another? (bridge a→b, or a two-way bridge either way)
+const canSend = (from, to) => listBridges().some((b) => (b.a === from && b.b === to) || (b.mode === 'two-way' && b.a === to && b.b === from));
+const linkedWorkflows = (wf) => listWorkflows().filter((w) => w.id !== wf && canSend(wf, w.id));
 
 q(`UPDATE tasks SET status='queued' WHERE status='running'`).run();
 q(`UPDATE agents SET status='idle', activity='' WHERE status IN ('working','waiting')`).run();
@@ -174,7 +193,7 @@ function ensureWorkstation(id) {
       const r = await run('docker', ['run', '-d', '--name', cname(id), '--hostname', id.slice(0, 40), '--label', 'relay=1', '--label', `relay.mode=${mode}`, '-e', `RELAY_MODE=${mode}`,
         '--memory', `${settings.computerMemMB}m`, '--shm-size', '256m', '--restart', 'no',
         '-e', `TZ=${Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'}`,
-        '-v', `${cname(id)}:/home/agent`, '-v', `${SHARED}:/shared`,
+        '-v', `${cname(id)}:/home/agent`, '-v', `${sharedDir(wfOf(id))}:/shared`,
         '-p', '127.0.0.1::6080', '-p', '127.0.0.1::9223', WS_IMAGE]);
       if (r.code) throw new Error(`Could not create computer: ${r.stderr.trim().slice(0, 300)}`);
     } else if (!ins.stdout.startsWith('true')) {
@@ -334,19 +353,23 @@ async function screenshot(id, width = 560) {
 
 // ───────────────────────── agents ─────────────────────────
 const HUES = [195, 265, 330, 150, 25, 55, 290, 175, 0, 230, 110, 310];
-function createAgent({ name, role, instructions = '', icon, model, kind = 'standing', autonomy = 'ask', workstation = settings.defaultComputer, ws_mode = settings.defaultComputerMode, computer, parent_id = 'chief', created_by = 'user', id }) {
+function createAgent({ name, role, instructions = '', icon, model, kind = 'standing', autonomy = 'ask', workstation = settings.defaultComputer, ws_mode = settings.defaultComputerMode, computer, workflow_id = 'main', parent_id, created_by = 'user', id }) {
+  if (!getWf(workflow_id) || getWf(workflow_id).archived) throw new Error('No such workflow');
+  if (parent_id === undefined) parent_id = chiefOf(workflow_id);
+  if (parent_id && wfOf(parent_id) !== workflow_id) throw new Error('An agent must report to someone in its own workflow.');
   if (computer === 'host') workstation = 'host'; else if (computer === 'light' || computer === 'desktop') { workstation = 'isolated'; ws_mode = computer; }
   if (q('SELECT COUNT(*) n FROM agents WHERE archived=0').get().n >= MAX_AGENTS) throw new Error(`Team is at the ${MAX_AGENTS}-agent cap. Retire someone first.`);
   if (!name || !role) throw new Error('name and role are required');
   id = id || `${String(name).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 20) || 'agent'}-${crypto.randomBytes(2).toString('hex')}`;
   const n = q('SELECT COUNT(*) n FROM agents').get().n;
-  q(`INSERT INTO agents(id,name,icon,hue,role,instructions,model,parent_id,created_by,kind,autonomy,status,created_at,workstation,ws_mode)
-     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+  q(`INSERT INTO agents(id,name,icon,hue,role,instructions,model,parent_id,created_by,kind,autonomy,status,created_at,workstation,ws_mode,workflow_id)
+     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
     id, String(name).slice(0, 40), icon || '✦', HUES[n % HUES.length], String(role).slice(0, 200), instructions || '',
     MODELS.includes(model) ? model : settings.defaultModel, parent_id, created_by,
     kind === 'oneoff' ? 'oneoff' : kind === 'chief' ? 'chief' : 'standing', autonomy === 'trusted' ? 'trusted' : 'ask', 'idle', now(),
-    workstation === 'host' ? 'host' : 'isolated', ws_mode === 'desktop' ? 'desktop' : 'light');
+    workstation === 'host' ? 'host' : 'isolated', ws_mode === 'desktop' ? 'desktop' : 'light', workflow_id);
   fs.mkdirSync(path.join(WORKSPACES, id), { recursive: true });
+  fs.mkdirSync(sharedDir(workflow_id), { recursive: true });
   const a = getAgent(id);
   broadcast('agent', publicAgent(a));
   if (created_by !== 'system') emit(parent_id || id, 'spawn', { child: id, name: a.name, by: created_by, workstation: a.workstation });
@@ -358,22 +381,95 @@ if (!getAgent('chief')) {
     role: 'Runs your team: plans, builds agents, delegates, reports back.' });
 }
 
-function retireAgent(id) {
-  if (id === 'chief') throw new Error('The Chief cannot be retired.');
+const WF_HUES = [82, 195, 265, 330, 150, 25, 55, 290, 175];
+const pushWorkflows = () => broadcast('workflows', { workflows: listWorkflows(), bridges: listBridges() });
+const pushTemplates = () => broadcast('templates', listTemplates());
+function createWorkflow({ name, icon, template_id }) {
+  const tpl = template_id ? getTemplate(template_id) : null;
+  if (template_id && !tpl) throw new Error('No such template');
+  name = String(name || tpl?.name || 'New workflow').slice(0, 40);
+  const id = `${name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 16) || 'wf'}-${crypto.randomBytes(2).toString('hex')}`;
+  const n = q('SELECT COUNT(*) n FROM workflows').get().n;
+  q('INSERT INTO workflows(id,name,icon,hue,sort,created_at) VALUES(?,?,?,?,?,?)').run(id, name, icon || tpl?.icon || '✦', WF_HUES[n % WF_HUES.length], n, now());
+  fs.mkdirSync(sharedDir(id), { recursive: true });
+  const spec = tpl ? JSON.parse(tpl.spec) : {};
+  const mainChief = getAgent('chief');
+  createAgent({ id: chiefOf(id), name: 'Chief of Staff', icon: '♛', kind: 'chief', parent_id: null, created_by: 'system', workflow_id: id, workstation: 'host',
+    model: spec.chief?.model || mainChief?.model || settings.defaultModel, autonomy: spec.chief?.autonomy || 'ask', instructions: spec.chief?.instructions || '',
+    role: `Runs the ${name} workflow: plans, builds agents, delegates, reports back.` });
+  const ids = { chief: chiefOf(id) };
+  for (const s of spec.agents || []) {
+    const a = createAgent({ name: s.name, role: s.role, instructions: s.instructions, icon: s.icon, model: s.model, kind: s.kind === 'oneoff' ? 'oneoff' : 'standing',
+      autonomy: s.autonomy, computer: s.computer, workflow_id: id, parent_id: ids[s.parent] || ids.chief, created_by: 'template' });
+    ids[s.key] = a.id;
+  }
+  for (const s of spec.schedules || []) if (ids[s.agent]) try { createSchedule({ agent_id: ids[s.agent], task: s.task, every_minutes: s.every_min, daily_at: s.daily_at, created_by: 'template' }); } catch {}
+  pushWorkflows();
+  return getWf(id);
+}
+function deleteWorkflow(id) {
+  if (id === 'main') throw new Error('The Main workflow cannot be deleted.');
+  if (!getWf(id)) throw new Error('No such workflow');
+  for (const a of listAgents(false, id)) retireAgent(a.id, { force: true });
+  q('DELETE FROM bridges WHERE a=? OR b=?').run(id, id);
+  q('UPDATE workflows SET archived=1 WHERE id=?').run(id);
+  pushWorkflows();
+}
+
+// ── templates: a saved team you can start new workflows from
+const getTemplate = (id) => q('SELECT * FROM templates WHERE id=?').get(id);
+const listTemplates = () => q('SELECT id,name,description,icon,builtin,spec,created_at FROM templates ORDER BY builtin DESC, created_at').all()
+  .map((t) => { const s = JSON.parse(t.spec); return { ...t, spec: undefined, agents: (s.agents || []).map((a) => ({ name: a.name, icon: a.icon, computer: a.computer })) }; });
+const computerOf = (a) => (a.workstation === 'host' ? 'host' : a.ws_mode === 'desktop' ? 'desktop' : 'light');
+function saveTemplate(wf, { name, description, icon }) {
+  const w = getWf(wf); if (!w) throw new Error('No such workflow');
+  const chief = getAgent(chiefOf(wf));
+  const members = listAgents(false, wf).filter((a) => a.kind === 'standing');
+  const keep = new Set(members.map((a) => a.id));
+  const spec = {
+    chief: { model: chief?.model, autonomy: chief?.autonomy, instructions: chief?.instructions || '' },
+    agents: members.map((a) => ({ key: a.id, name: a.name, icon: a.icon, role: a.role, instructions: a.instructions, model: a.model, kind: a.kind,
+      computer: computerOf(a), autonomy: a.autonomy, parent: keep.has(a.parent_id) ? a.parent_id : 'chief' })),
+    schedules: q('SELECT * FROM schedules WHERE enabled=1').all().filter((s) => keep.has(s.agent_id)).map((s) => ({ agent: s.agent_id, task: s.task, every_min: s.every_min, daily_at: s.daily_at })),
+  };
+  const id = `tpl-${crypto.randomBytes(3).toString('hex')}`;
+  q('INSERT INTO templates(id,name,description,icon,spec,builtin,created_at) VALUES(?,?,?,?,?,0,?)').run(id, String(name || w.name).slice(0, 40), String(description || '').slice(0, 200), icon || w.icon, JSON.stringify(spec), now());
+  pushTemplates();
+  return getTemplate(id);
+}
+// starter templates (added once)
+if (!kvGet('seed_templates', false)) {
+  const seed = (id, name, icon, description, spec) => q('INSERT OR IGNORE INTO templates(id,name,description,icon,spec,builtin,created_at) VALUES(?,?,?,?,?,1,?)').run(id, name, description, icon, JSON.stringify(spec), now());
+  seed('tpl-research', 'Research squad', '🔬', 'Researcher digs in, Fact-checker verifies, Writer turns it into a clean report in the shared folder.', { agents: [
+    { key: 'r', name: 'Researcher', icon: '🔭', role: 'Finds, compares and cites sources on the web', model: 'sonnet', computer: 'light', kind: 'standing' },
+    { key: 'f', name: 'Fact-checker', icon: '🧐', role: 'Verifies claims and numbers against primary sources', model: 'haiku', computer: 'light', kind: 'standing' },
+    { key: 'w', name: 'Writer', icon: '✍️', role: 'Writes clear reports and saves them to the shared folder', model: 'sonnet', computer: 'light', kind: 'standing' }] });
+  seed('tpl-web', 'Web operator', '🧭', 'An operator with a full desktop for hands-on website work (forms, dashboards, bookings), with a scout for quick lookups.', { agents: [
+    { key: 'o', name: 'Operator', icon: '🖱️', role: 'Operates real websites hands-on and asks before anything irreversible', model: 'sonnet', computer: 'desktop', kind: 'standing' },
+    { key: 's', name: 'Scout', icon: '🔎', role: 'Fast lookups and link-finding', model: 'haiku', computer: 'light', kind: 'standing' }] });
+  seed('tpl-blank', 'Blank', '✦', 'Just a Chief. It builds whatever team the work needs.', { agents: [] });
+  kvSet('seed_templates', true);
+}
+
+function retireAgent(id, { force = false } = {}) {
   const a = getAgent(id);
   if (!a) throw new Error('No such agent');
+  if (a.kind === 'chief' && !force) throw new Error('A workflow\'s Chief cannot be retired. Delete the workflow instead.');
   stopAgent(id);
   q(`UPDATE tasks SET status='cancelled', updated_at=? WHERE agent_id=? AND status='queued'`).run(now(), id);
   q(`UPDATE schedules SET enabled=0 WHERE agent_id=?`).run(id);
-  q('UPDATE agents SET parent_id=? WHERE parent_id=?').run(a.parent_id || 'chief', id);
+  const fallback = a.parent_id || chiefOf(a.workflow_id);
+  q('UPDATE agents SET parent_id=? WHERE parent_id=?').run(fallback, id);
   q(`UPDATE agents SET archived=1, status='retired' WHERE id=?`).run(id);
-  for (const c of q('SELECT id FROM agents WHERE parent_id=?').all(a.parent_id || 'chief')) pushAgent(c.id);
+  for (const c of q('SELECT id FROM agents WHERE parent_id=?').all(fallback)) pushAgent(c.id);
   if (a.workstation === 'isolated') destroyWorkstation(id);
   pushAgent(id); broadcast('schedules', listSchedules());
 }
 
 function systemPrompt(a) {
-  const team = listAgents().map((x) => `  - ${x.id}: ${x.icon} ${x.name} [${x.workstation}] — ${x.role}${x.id === a.id ? ' (you)' : ''}`).join('\n');
+  const wf = getWf(a.workflow_id) || { id: 'main', name: 'Main' }; const SHARED = sharedDir(wf.id);
+  const links = linkedWorkflows(wf.id);
+  const team = listAgents(false, wf.id).map((x) => `  - ${x.id}: ${x.icon} ${x.name} [${x.workstation}] — ${x.role}${x.id === a.id ? ' (you)' : ''}`).join('\n');
   const manager = a.parent_id ? getAgent(a.parent_id) : null;
   const computer = a.workstation === 'isolated' ? `
 YOUR COMPUTER: you have your own isolated Linux computer (Debian, Chromium, Python, Node, git, ffmpeg; user "agent" with passwordless sudo, apt works). It is currently in ${a.ws_mode === 'desktop' ? 'DESKTOP mode: a full 1440x900 desktop the user can watch and take over' : 'LIGHT mode: headless Chromium with no desktop, which uses far less memory'}.
@@ -388,6 +484,7 @@ YOUR COMPUTER: you work directly on the user's real machine (Linux), in your wor
 - Team shared folder: ${SHARED}.`;
   const common = `
 You are part of "Relay", a personal team of AI agents working for one human (the user). Each agent is its own Claude Code session. The user watches everything live on a dashboard.
+You belong to the "${wf.name}" workflow. Workflows are separate teams: you can only see and work with agents in your own workflow.
 ${computer}
 
 TEAM TOOLS (mcp__team__*): list_agents, create_agent, delegate_task, ask_user, retire_agent, schedule_task, list_schedules, cancel_schedule.
@@ -397,7 +494,7 @@ TEAM TOOLS (mcp__team__*): list_agents, create_agent, delegate_task, ask_user, r
 - If an action is denied, adapt instead of retrying the same thing.
 - Your final message in a turn is your answer to whoever gave you the task. Make it clear and complete, without filler.
 
-Current team:
+Current team (${wf.name} workflow):
 ${team}`;
   if (a.kind === 'chief') {
     return `${common}
@@ -408,6 +505,7 @@ You are the CHIEF OF STAFF. The user talks to you directly. Your job:
    Pick each agent's computer with create_agent's "computer": "light" (default: its own sandboxed computer with a headless browser; best for web work, research and code), "desktop" (the same, plus a full desktop the user can watch; only for GUI apps, or when the user must log in or watch), or "host" (the user's real machine; only when the job needs the user's local files, apps or services).
    Agents and computers share this machine's memory. Relay runs as many as fit and queues the rest, so a few capable agents beat many.
 3. For recurring work ("every morning…", "check weekly…"), use schedule_task.
+${links.length ? `   BRIDGES: you can hand work to these other workflows' Chiefs with mcp__team__message_workflow (asynchronous; the result comes back to you like a delegated task):\n${links.map((w) => `     - ${w.id}: ${w.icon} ${w.name}`).join('\n')}\n   Use them when the work belongs to that workflow. Don't use them for things your own team can do.` : '   This workflow has no bridges to other workflows, so it works alone.'}
 4. When results come back, check them, combine them, and give the user a crisp report.
 5. Keep the team lean: use kind "oneoff" for single jobs, and retire agents that are no longer useful. Prefer model "sonnet"; use "haiku" for simple jobs, "opus" for hard reasoning, and "fable" (the most capable; automatically falls back when its allowance is used up) for the hardest work. All agents share the user's usage limits.
 ${a.instructions ? `\nStanding instructions from the user:\n${a.instructions}` : ''}`;
@@ -530,7 +628,7 @@ async function startRun(agent, task) {
     disallowed = ['Bash', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Read', 'Glob', 'Grep'];
   } else {
     if (HOST_CHROME) mcp.mcpServers.browser = { type: 'stdio', command: process.execPath, args: [PW_MCP, '--headless', '--executable-path', HOST_CHROME, '--user-data-dir', path.join(cwd, '.browser'), '--output-dir', path.join(cwd, 'browser-output')] };
-    allowed.push('mcp__browser', `Read(/${cwd}/**)`, `Read(/${SHARED}/**)`);
+    allowed.push('mcp__browser', `Read(/${cwd}/**)`, `Read(/${sharedDir(agent.workflow_id)}/**)`);
     if (agent.autonomy === 'trusted') allowed.push('Read', 'Glob', 'Grep', 'Edit', 'Write', 'Bash', 'NotebookEdit');
   }
   allowed.push(...JSON.parse(agent.allowed_tools || '[]'));
@@ -545,7 +643,7 @@ async function startRun(agent, task) {
     '--permission-prompt-tool', 'mcp__team__approve',
     '--allowedTools', allowed.join(','),
     ...(disallowed.length ? ['--disallowedTools', disallowed.join(',')] : []),
-    ...(agent.workstation === 'host' ? ['--add-dir', SHARED] : []),
+    ...(agent.workstation === 'host' ? ['--add-dir', sharedDir(agent.workflow_id)] : []),
   ];
   if (agent.session_id) args.push('--resume', agent.session_id);
 
@@ -684,6 +782,7 @@ function snapshot() {
     tasks: q('SELECT * FROM tasks ORDER BY id DESC LIMIT 300').all(),
     approvals: q(`SELECT * FROM approvals WHERE status='pending' ORDER BY ts`).all().map(publicApproval),
     schedules: listSchedules(),
+    workflows: listWorkflows(), bridges: listBridges(), templates: listTemplates(),
     settings, rateLimit, capacity: capacity(), models: modelStatus(), limits: { idleMinutes: settings.idleMinutes, shared: SHARED, owner: OWNER, remoteUrl: REMOTE_URL, dataDir: DATA },
   };
 }
@@ -722,7 +821,8 @@ const routes = [
   }],
   ['POST', /^\/api\/agents$/, async (req, res) => {
     const b = await body(req);
-    const a = createAgent({ ...b, created_by: 'user', parent_id: b.parent_id || 'chief' });
+    const wf = b.workflow_id && getWf(b.workflow_id) ? b.workflow_id : (b.parent_id ? wfOf(b.parent_id) : 'main');
+    const a = createAgent({ ...b, created_by: 'user', workflow_id: wf, parent_id: b.parent_id || chiefOf(wf) });
     if (b.task) enqueue({ agent_id: a.id, from_id: 'user', body: b.task });
     json(res, 200, { agent: publicAgent(a) });
   }],
@@ -733,7 +833,7 @@ const routes = [
       autonomy: ['ask', 'trusted'].includes(b.autonomy) ? b.autonomy : a.autonomy,
       workstation: ['isolated', 'host'].includes(b.workstation) ? b.workstation : a.workstation,
       ws_mode: ['light', 'desktop'].includes(b.ws_mode) ? b.ws_mode : a.ws_mode,
-      parent_id: id === 'chief' ? null : (b.parent_id && getAgent(b.parent_id) && b.parent_id !== id ? b.parent_id : a.parent_id),
+      parent_id: a.kind === 'chief' ? null : (b.parent_id && getAgent(b.parent_id) && b.parent_id !== id && wfOf(b.parent_id) === a.workflow_id ? b.parent_id : a.parent_id),
       allowed_tools: Array.isArray(b.allowed_tools) ? JSON.stringify(b.allowed_tools) : a.allowed_tools };
     q('UPDATE agents SET name=?,icon=?,role=?,instructions=?,model=?,autonomy=?,workstation=?,parent_id=?,allowed_tools=? WHERE id=?')
       .run(f.name, f.icon, f.role, f.instructions, f.model, f.autonomy, f.workstation, f.parent_id, f.allowed_tools, id);
@@ -788,6 +888,23 @@ const routes = [
     decideApproval(id, status, b.answer || null);
     json(res, 200, { ok: true });
   }],
+  ['POST', /^\/api\/workflows$/, async (req, res) => { const b = await body(req); json(res, 200, { workflow: createWorkflow(b) }); }],
+  ['PATCH', /^\/api\/workflows\/([\w-]+)$/, async (req, res, [id]) => {
+    const b = await body(req); const w = getWf(id); if (!w) return json(res, 404, { error: 'not found' });
+    q('UPDATE workflows SET name=?, icon=? WHERE id=?').run(String(b.name ?? w.name).slice(0, 40), String(b.icon ?? w.icon).slice(0, 4), id);
+    pushWorkflows(); json(res, 200, { ok: true });
+  }],
+  ['DELETE', /^\/api\/workflows\/([\w-]+)$/, (req, res, [id]) => { deleteWorkflow(id); json(res, 200, { ok: true }); }],
+  ['POST', /^\/api\/workflows\/([\w-]+)\/template$/, async (req, res, [id]) => json(res, 200, { template: saveTemplate(id, await body(req)) })],
+  ['DELETE', /^\/api\/templates\/([\w-]+)$/, (req, res, [id]) => { q('DELETE FROM templates WHERE id=?').run(id); pushTemplates(); json(res, 200, { ok: true }); }],
+  ['POST', /^\/api\/bridges$/, async (req, res) => {
+    const b = await body(req);
+    if (!getWf(b.a) || !getWf(b.b) || b.a === b.b) return json(res, 400, { error: 'Pick two different workflows.' });
+    q('DELETE FROM bridges WHERE (a=? AND b=?) OR (a=? AND b=?)').run(b.a, b.b, b.b, b.a);
+    q('INSERT INTO bridges(a,b,mode,created_at) VALUES(?,?,?,?)').run(b.a, b.b, b.mode === 'one-way' ? 'one-way' : 'two-way', now());
+    pushWorkflows(); json(res, 200, { ok: true });
+  }],
+  ['DELETE', /^\/api\/bridges\/(\d+)$/, (req, res, [id]) => { q('DELETE FROM bridges WHERE id=?').run(Number(id)); pushWorkflows(); json(res, 200, { ok: true }); }],
   ['POST', /^\/api\/settings$/, async (req, res) => {
     const b = await body(req);
     if (b.paused !== undefined) settings.paused = !!b.paused;
@@ -804,16 +921,28 @@ const routes = [
   }],
 
   // ── internal API, used only by mcp-team.js inside agents
-  ['GET', /^\/internal\/agents$/, (req, res) => json(res, 200, { agents: listAgents() })],
+  ['GET', /^\/internal\/agents$/, (req, res, _, __, caller) => json(res, 200, { agents: listAgents(false, caller.workflow_id) })],
+  ['GET', /^\/internal\/workflows$/, (req, res, _, __, caller) => json(res, 200, { workflows: linkedWorkflows(caller.workflow_id) })],
+  ['POST', /^\/internal\/message_workflow$/, async (req, res, _, __, caller) => {
+    const b = await body(req);
+    if (caller.kind !== 'chief') return json(res, 403, { error: 'Only your workflow\'s Chief can message other workflows. Ask your Chief.' });
+    if (!getWf(b.workflow_id) || !canSend(caller.workflow_id, b.workflow_id)) return json(res, 403, { error: 'There is no bridge from your workflow to that one. The user can add one in the dashboard.' });
+    const cur = running.get(caller.id); const parent = cur ? getTask(cur.taskId) : null;
+    const target = chiefOf(b.workflow_id);
+    const task = enqueue({ agent_id: target, from_id: caller.id, title: b.title, body: `[Via bridge from the "${getWf(caller.workflow_id).name}" workflow]\n${b.task}`, parent_task: parent?.id, depth: (parent?.depth || 0) + 1 });
+    emit(caller.id, 'delegate', { to: target, task: task.id, title: task.title, text: b.task, bridge: b.workflow_id });
+    json(res, 200, { task });
+  }],
   ['POST', /^\/internal\/agents$/, async (req, res, _, __, caller) => {
     const b = await body(req);
-    const a = createAgent({ name: b.name, role: b.role, instructions: b.instructions, icon: b.icon, model: b.model, workstation: b.workstation, computer: b.computer,
+    const a = createAgent({ name: b.name, role: b.role, instructions: b.instructions, icon: b.icon, model: b.model, workstation: b.workstation, computer: b.computer, workflow_id: caller.workflow_id,
       kind: b.kind === 'oneoff' ? 'oneoff' : 'standing', autonomy: caller.autonomy, parent_id: caller.id, created_by: caller.id });
     json(res, 200, { agent: a });
   }],
   ['POST', /^\/internal\/delegate$/, async (req, res, _, __, caller) => {
     const b = await body(req);
     if (b.agent_id === caller.id) return json(res, 400, { error: 'You cannot delegate to yourself.' });
+    if (wfOf(b.agent_id) !== caller.workflow_id) return json(res, 403, { error: 'That agent is not on your team. Other workflows are reachable only through bridges (message_workflow).' });
     const cur = running.get(caller.id); const parent = cur ? getTask(cur.taskId) : null;
     const task = enqueue({ agent_id: b.agent_id, from_id: caller.id, title: b.title, body: b.task, parent_task: parent?.id, depth: (parent?.depth || 0) + 1 });
     emit(caller.id, 'delegate', { to: b.agent_id, task: task.id, title: task.title, text: b.task });
@@ -822,7 +951,8 @@ const routes = [
   ['POST', /^\/internal\/retire$/, async (req, res, _, __, caller) => {
     const b = await body(req); const t = getAgent(b.agent_id);
     if (!t) return json(res, 404, { error: 'No such agent' });
-    if (caller.id !== 'chief' && t.parent_id !== caller.id) return json(res, 403, { error: 'You can only retire agents you manage.' });
+    if (t.workflow_id !== caller.workflow_id) return json(res, 403, { error: 'That agent is not on your team.' });
+    if (caller.kind !== 'chief' && t.parent_id !== caller.id) return json(res, 403, { error: 'You can only retire agents you manage.' });
     retireAgent(t.id); json(res, 200, { ok: true });
   }],
   ['POST', /^\/internal\/computer$/, async (req, res, _, __, caller) => {
@@ -831,9 +961,10 @@ const routes = [
     const switched = b.mode ? await setComputerMode(caller.id, b.mode) : false;
     await acquireWorkstation(caller.id); json(res, 200, { ok: true, mode: modeOf(caller.id), switched });
   }],
-  ['GET', /^\/internal\/schedules$/, (req, res) => json(res, 200, { schedules: listSchedules() })],
+  ['GET', /^\/internal\/schedules$/, (req, res, _, __, caller) => json(res, 200, { schedules: listSchedules().filter((s) => wfOf(s.agent_id) === caller.workflow_id) })],
   ['POST', /^\/internal\/schedules$/, async (req, res, _, __, caller) => {
     const b = await body(req);
+    if (b.agent_id && wfOf(b.agent_id) !== caller.workflow_id) return json(res, 403, { error: 'That agent is not on your team.' });
     const s = createSchedule({ ...b, agent_id: b.agent_id || caller.id, created_by: caller.id });
     emit(caller.id, 'schedule', { id: s.id, agent: s.agent_id, label: s.label, task: s.task });
     json(res, 200, { schedule: s });
