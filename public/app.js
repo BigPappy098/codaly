@@ -1154,6 +1154,7 @@ function renderWizardInner() {
     <p class="lead">Cloud jobs report back to a small inbox Relay runs on port ${c.inboxPort || 4790}. It only accepts progress, questions and results for jobs Relay sent, each protected by its own secret. Everything else gets a 404.</p>
     <label class="f"><span>Public inbox address</span><input id="wz-url" value="${esc(c.publicUrl || c.suggestedUrl || '')}" placeholder="https://your-machine.your-tailnet.ts.net:${c.funnelPort || 10000}"></label>
     <div class="row-actions"><button class="btn primary sm" data-wz="funnel">Turn on with Tailscale Funnel</button><button class="btn sm" data-wz="check">Check address</button></div>
+    ${WZ.funnel?.ok ? `<div class="wz-box">✓ ${WZ.funnel.already ? 'Funnel is already on' : 'Funnel is now on'} for port ${c.funnelPort || 10000}. Only Relay's inbox is public there.</div>` : ''}
     ${WZ.funnel && !WZ.funnel.ok ? `<div class="wz-box warn">${WZ.funnel.needsSudo ? 'Relay needs admin rights for this one command. Run it in a terminal on this machine, then press <b>Check address</b>:' : `Couldn't turn on Funnel: ${esc(WZ.funnel.error)}. You can run it yourself:`}<div class="wz-code"><code>${esc(c.funnelCommand || '')}</code>${copyBtn(c.funnelCommand || '')}</div></div>` : ''}
     <div class="wz-status ${WZ.inbox?.ok ? 'ok' : WZ.inbox ? 'bad' : ''}">${WZ.inbox === 'checking' ? 'Checking…' : WZ.inbox?.ok ? '✓ The inbox answers at this address. The test job in the last step confirms the cloud can reach it.' : WZ.inbox ? `✕ ${esc(WZ.inbox.error)}` : 'Not checked yet.'}</div>
     <p class="note">Not using Tailscale? Any HTTPS tunnel to <code>127.0.0.1:${c.inboxPort || 4790}</code> works (for example a Cloudflare Tunnel). Paste its address above.</p>`;
@@ -1197,7 +1198,11 @@ dlgWf.addEventListener('click', async (e) => {
   if (a === 'next') { WZ.step++; renderWizard(); if (WZ.step === 1) checkInbox(); return; }
   if (a === 'back') { WZ.step--; renderWizard(); return; }
   if (a === 'check') return checkInbox();
-  if (a === 'funnel') { WZ.funnel = await api('/api/cloud/funnel', { method: 'POST', body: {} }).catch((err) => ({ ok: false, error: err.message })); if (WZ.funnel.ok) await sleep(1500); return checkInbox(); }
+  if (a === 'funnel') {
+    WZ.funnel = await api('/api/cloud/funnel', { method: 'POST', body: {} }).catch((err) => ({ ok: false, error: err.message }));
+    if (WZ.funnel.ok) { const u = $('#wz-url'); if (u && WZ.funnel.publicUrl) u.value = WZ.funnel.publicUrl; if (!WZ.funnel.already) await sleep(1500); }
+    return checkInbox();
+  }
   if (a === 'save') {
     const routine = $('#wz-routine').value.trim(), token = $('#wz-token').value.trim();
     WZ.err = ''; WZ.saving = true; renderWizard();

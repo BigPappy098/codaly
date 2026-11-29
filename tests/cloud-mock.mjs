@@ -54,6 +54,7 @@ try {
 } catch (e) { console.log('ERROR', e.message); }
 finally {
   // restore previous state (disconnect if it wasn't connected before)
+  await api('/api/cloud/config', { publicUrl: before?.publicUrl || '' }); // restore the real inbox address
   if (!before?.enabled) await api('/api/cloud/config', null, 'DELETE');
   const s = await state();
   check('cleanup: cloud workers removed when disconnected', before?.enabled || !s.agents.some((a) => a.kind === 'cloud' && !a.archived));

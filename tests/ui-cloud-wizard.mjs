@@ -19,7 +19,7 @@ try {
     await p.screenshot({ path: `${OUT}/wizard-${tag}-0.png` });
     await click('[data-wz="next"]'); await p.waitForTimeout(600);
     await p.fill('#wz-url', 'http://127.0.0.1:4790'); await click('[data-wz="check"]'); await p.waitForTimeout(1200);
-    check(`${tag}: inbox check goes green`, (await p.textContent('.wz-status')).includes('reachable'));
+    check(`${tag}: inbox check goes green`, (await p.textContent('.wz-status')).includes('answers at this address'));
     await p.screenshot({ path: `${OUT}/wizard-${tag}-1.png` });
     await click('[data-wz="next"]'); await p.waitForTimeout(300);
     const steps = await p.textContent('#dlg-wf-body');
@@ -43,6 +43,7 @@ try {
 } catch (e) { console.log('ERROR', e.message.split('\n')[0]); }
 finally {
   await browser.close();
+  await api('/api/cloud/config', { publicUrl: before?.publicUrl || '' }); // restore the real inbox address
   if (!before?.enabled) await api('/api/cloud/config', null, 'DELETE');
   console.log(errors.length ? 'PAGE ERRORS: ' + errors.join(' | ') : 'no page errors');
 }

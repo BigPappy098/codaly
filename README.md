@@ -72,7 +72,7 @@ npm run test:ui       # dashboard on desktop, tablet and phone sizes (no AI usag
 npm run test:agents   # real agents on Haiku: light computers, workflows, bridges (small usage)
 npm run test:cloud    # cloud workers against a local mock of the routines API (no usage)
 ```
-All need Relay running. For `test:cloud`, start Relay with `RELAY_CLOUD_API=http://127.0.0.1:4799`. Screenshots land in `tests/output/`.
+All need Relay running. For `test:cloud`, start Relay with `RELAY_CLOUD_API=http://127.0.0.1:4799 RELAY_CLOUD_ALLOW_LOCAL=1` (test-only settings). Screenshots land in `tests/output/`.
 
 ## Layout
 ```

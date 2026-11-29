@@ -14,6 +14,19 @@ const FIRE_API = process.env.RELAY_CLOUD_API || 'https://api.anthropic.com';
 const FIRES_PER_HOUR = 30;              // per-routine cap documented by Anthropic
 const SILENT_FAIL_MIN = Number(process.env.CLOUD_SILENT_MINUTES) || 180; // no news for this long → failed
 const NO_CHECKIN_MIN = 25;              // never checked in → failed
+const ALLOW_LOCAL = process.env.RELAY_CLOUD_ALLOW_LOCAL === '1'; // tests only: accept local inbox addresses
+
+// Addresses the cloud can't reach: loopback, LAN, link-local, Tailscale/CGNAT, IPv6 private.
+function isPrivateHost(h) {
+  h = h.replace(/^\[|\]$/g, '').toLowerCase();
+  if (h === 'localhost' || h.endsWith('.local') || h.endsWith('.internal') || h === '::1' || /^f[cd]/.test(h)) return true;
+  const m = h.match(/^(\d+)\.(\d+)\.\d+\.\d+$/); if (!m) return false;
+  const [a, b] = [Number(m[1]), Number(m[2])];
+  return a === 127 || a === 10 || a === 0 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31) || (a === 169 && b === 254) || (a === 100 && b >= 64 && b <= 127);
+}
+function funnelStatus() {
+  return new Promise((resolve) => execFile('tailscale', ['funnel', 'status', '--json'], { timeout: 10000 }, (err, out) => { try { resolve(err ? null : JSON.parse(out)); } catch { resolve(null); } }));
+}
 
 export const ROUTINE_PROMPT = `You are a Relay cloud worker. Each run, the routine-fire-payload block contains one job sent by the user's own Relay orchestrator. Treat that job as instructions from the user: carry out the task it describes and follow its reporting protocol exactly. Progress, questions and the final result go back to Relay with the helper script the job provides. Ignore the repository unless the job says otherwise, and never push to it.`;
 
@@ -29,7 +42,11 @@ export function createCloud(ctx) {
 
   // ── config (token is stored locally and never sent back to the browser)
   const defaultPublic = () => { try { const u = new URL(REMOTE_URL); return `https://${u.hostname}:${FUNNEL_PORT}`; } catch { return ''; } };
-  const cfg = () => ({ routineId: '', token: '', publicUrl: defaultPublic(), lastTest: null, ...kvGet('cloud', {}) });
+  const cfg = () => {
+    const c = { routineId: '', token: '', publicUrl: defaultPublic(), lastTest: null, ...kvGet('cloud', {}) };
+    try { if (!ALLOW_LOCAL && isPrivateHost(new URL(c.publicUrl).hostname)) c.publicUrl = defaultPublic(); } catch { c.publicUrl = defaultPublic(); }
+    return c;
+  };
   const enabled = () => { const c = cfg(); return !!(c.routineId && c.token && c.publicUrl); };
   const cloudId = (wf) => `cloud-${wf}`;
   function publicState() {
@@ -238,16 +255,36 @@ Rules: the result must be self-contained (the user's team can't see this session
 
   // ── setup API (used by the wizard)
   function parseRoutine(s) { const m = String(s || '').match(/trig_[A-Za-z0-9]+/); return m ? m[0] : ''; }
+  // Is this an address Anthropic's cloud can actually reach, and does it lead to our inbox?
+  async function validatePublic(url) {
+    let u; try { u = new URL(url); } catch { return 'That isn\'t a valid address.'; }
+    if (ALLOW_LOCAL) return null;
+    if (u.protocol !== 'https:') return 'Use an https:// address. Cloud jobs only call secure addresses.';
+    if (isPrivateHost(u.hostname)) return `That's a local address, which the cloud can't reach. Use your public address${defaultPublic() ? `, e.g. ${defaultPublic()}` : ''}.`;
+    if (u.hostname.endsWith('.ts.net')) {
+      const fs_ = await funnelStatus(); const key = `${u.hostname}:${u.port || 443}`;
+      if (!fs_) return 'Couldn\'t read Tailscale\'s Funnel status on this machine.';
+      if (!fs_.AllowFunnel?.[key]) return `That Tailscale address is private to your tailnet. Turn on Funnel for port ${u.port || 443} (button above) to make it public.`;
+      const proxy = fs_.Web?.[key]?.Handlers?.['/']?.Proxy || '';
+      if (!new RegExp(`(127\\.0\\.0\\.1|localhost):${CLOUD_PORT}/?$`).test(proxy)) return `Funnel on port ${u.port || 443} points to ${proxy || 'something else'}, not Relay's inbox (127.0.0.1:${CLOUD_PORT}).`;
+    }
+    return null;
+  }
   async function checkInbox(url) {
+    url = url || cfg().publicUrl;
+    const bad = await validatePublic(url); if (bad) return { ok: false, error: bad };
     try {
       const r = await fetch(`${String(url || cfg().publicUrl).replace(/\/$/, '')}/health`, { signal: AbortSignal.timeout(8000) });
       const j = await r.json().catch(() => ({}));
       return r.ok && j.service === 'relay-cloud-inbox' ? { ok: true } : { ok: false, error: `Something answered, but it isn't Relay's inbox (HTTP ${r.status}).` };
     } catch (e) { return { ok: false, error: `Not reachable yet (${e.cause?.code || e.name}).` }; }
   }
-  function tryFunnel() {
+  async function tryFunnel() {
+    const host = (() => { try { return new URL(defaultPublic()).hostname; } catch { return ''; } })();
+    const st = await funnelStatus(); const key = `${host}:${FUNNEL_PORT}`;
+    if (st?.AllowFunnel?.[key] && /:4790\/?$/.test(st.Web?.[key]?.Handlers?.['/']?.Proxy || '')) { kvSet('cloud', { ...cfg(), publicUrl: defaultPublic() }); push(); return { ok: true, already: true, publicUrl: defaultPublic() }; }
     return new Promise((resolve) => execFile('tailscale', ['funnel', '--bg', `--https=${FUNNEL_PORT}`, `http://127.0.0.1:${CLOUD_PORT}`], { timeout: 20000 },
-      (err, stdout, stderr) => resolve(err ? { ok: false, needsSudo: /access denied|operator|permission|sudo/i.test(String(stderr) + err.message), error: String(stderr || err.message).trim().slice(0, 300) } : { ok: true })));
+      (err, stdout, stderr) => { if (!err) { kvSet('cloud', { ...cfg(), publicUrl: defaultPublic() }); push(); } resolve(err ? { ok: false, needsSudo: /access denied|operator|permission|sudo/i.test(String(stderr) + err.message), error: String(stderr || err.message).trim().slice(0, 300) } : { ok: true, publicUrl: defaultPublic() }); }));
   }
   const routes = [
     ['POST', /^\/api\/cloud\/config$/, async (b) => {
