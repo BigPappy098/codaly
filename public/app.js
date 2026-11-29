@@ -101,10 +101,29 @@ async function load() {
   if (qp.get('panel')) openPanel();
 }
 
+// ── diagnostics: record connection drops and moments the page is blocked, and send them to the server
+const DIAG = { buf: [], recent: [], last: performance.now() };
+function diag(kind, data = {}) { DIAG.buf.push({ t: Date.now(), kind, ...data, vis: document.visibilityState }); if (DIAG.buf.length > 200) DIAG.buf.shift(); }
+const note = (s) => { DIAG.recent.push(`${(performance.now() / 1000).toFixed(1)} ${s}`); if (DIAG.recent.length > 12) DIAG.recent.shift(); };
+setInterval(() => {
+  const now = performance.now(), gap = now - DIAG.last - 250; DIAG.last = now;
+  if (gap > 500 && document.visibilityState === 'visible') diag('blocked', { ms: Math.round(gap), before: DIAG.recent.slice(-8) });
+}, 250);
+document.addEventListener('visibilitychange', () => diag(document.visibilityState === 'visible' ? 'page-shown' : 'page-hidden'));
+setInterval(() => {
+  if (!DIAG.buf.length) return;
+  const items = DIAG.buf.splice(0);
+  fetch('/api/diag', { method: 'POST', headers: { 'content-type': 'application/json', 'x-relay': '1' }, body: JSON.stringify({ ua: navigator.userAgent, w: innerWidth, items }), keepalive: true }).catch(() => DIAG.buf.unshift(...items));
+}, 10000);
+
 function connect() {
   const es = new EventSource('/api/stream');
-  es.addEventListener('hello', () => { if (connect.down) { connect.down = false; S.events.clear(); load(); } });
-  es.onerror = () => { connect.down = true; };
+  es.addEventListener('hello', () => {
+    diag('stream-open', connect.downAt ? { downMs: Date.now() - connect.downAt } : {});
+    if (connect.down) { connect.down = false; connect.downAt = 0; S.events.clear(); note('reload after reconnect'); const t = performance.now(); load().then(() => diag('reloaded', { ms: Math.round(performance.now() - t) })); }
+  });
+  es.onerror = () => { if (!connect.down) { connect.downAt = Date.now(); diag('stream-dropped'); } connect.down = true; };
+  for (const k of ['agent', 'task', 'event', 'flow', 'approval', 'capacity']) es.addEventListener(k, () => note(k));
   es.addEventListener('agent', (e) => {
     const a = JSON.parse(e.data); const prev = S.agents.get(a.id);
     S.agents.set(a.id, a);
@@ -280,7 +299,8 @@ function nodeHTML(a) {
     ${queued ? `<span class="qbadge" title="${queued} queued">${queued}</span>` : ''}${a.archived ? '' : `<button class="add" title="Add an agent under ${esc(a.name)}" aria-label="Add agent">+</button>`}`;
 }
 
-function renderGraph() {
+function renderGraph() { if (renderGraph.queued) return; renderGraph.queued = true; requestAnimationFrame(() => { renderGraph.queued = false; const t = performance.now(); renderGraphNow(); const ms = performance.now() - t; if (ms > 50) note(`renderGraph ${Math.round(ms)}ms`); }); }
+function renderGraphNow() {
   const host = $('#nodes'); const seen = new Set();
   computeTargets();
   for (const a of visibleAgents()) {

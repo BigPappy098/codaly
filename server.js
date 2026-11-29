@@ -1022,6 +1022,12 @@ const routes = [
     decideApproval(id, status, b.answer || null);
     json(res, 200, { ok: true });
   }],
+  ['POST', /^\/api\/diag$/, async (req, res) => {
+    const b = await body(req); const line = JSON.stringify({ at: new Date().toISOString(), ua: String(b.ua || '').slice(0, 160), w: b.w, items: (b.items || []).slice(0, 200) });
+    const f = path.join(DATA, 'diag.log'); fs.appendFileSync(f, line + '\n');
+    try { if (fs.statSync(f).size > 2e6) fs.writeFileSync(f, fs.readFileSync(f, 'utf8').slice(-1e6)); } catch {}
+    json(res, 200, { ok: true });
+  }],
   ['POST', /^\/api\/workflows$/, async (req, res) => { const b = await body(req); json(res, 200, { workflow: createWorkflow(b) }); }],
   ['PATCH', /^\/api\/workflows\/([\w-]+)$/, async (req, res, [id]) => {
     const b = await body(req); const w = getWf(id); if (!w) return json(res, 404, { error: 'not found' });
