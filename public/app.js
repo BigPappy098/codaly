@@ -11,12 +11,18 @@ const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 const S = {
   agents: new Map(), tasks: new Map(), approvals: new Map(), events: new Map(),
+  wf: store.get('relay.wf', 'main'), workflows: [], bridges: [], templates: [], selByWf: store.get('relay.selByWf', {}),
   selected: 'chief', settings: { paused: false }, rateLimit: null, capacity: null, models: null, limits: {}, schedules: [],
   manual: store.get('relay.positions', {}), showRetired: false, filter: { m: 'active', d: 'active' }, tasksMine: false,
   openTasks: new Set(), tab: 'overview', viewOnly: true, view: 'chat', heights: {}, screens: {},
 };
 const CHIEF_HUE = 82;
-const hue = (a) => (a?.id === 'chief' ? CHIEF_HUE : a?.hue ?? 200);
+const hue = (a) => (a?.kind === 'chief' ? CHIEF_HUE : a?.hue ?? 200);
+const wfOf = (a) => a?.workflow_id || 'main';
+const inWf = (a) => wfOf(a) === S.wf;
+const wfById = (id) => S.workflows.find((w) => w.id === id);
+const chiefId = (wf = S.wf) => [...S.agents.values()].find((a) => a.kind === 'chief' && wfOf(a) === wf && !a.archived)?.id || 'chief';
+const isChief = (a) => a?.kind === 'chief';
 const MODELS = [['haiku', 'Haiku', 'Fastest, lightest on usage'], ['sonnet', 'Sonnet', 'Balanced: the default'], ['opus', 'Opus', 'Strong reasoning, uses more'], ['fable', 'Fable', 'Most capable. Falls back automatically when its allowance runs out']];
 const modelLabel = (a) => (a.model === 'fable' && a.effective_model && a.effective_model !== 'fable' ? `fable→${a.effective_model}` : a.model);
 const computerOf = (a) => (a.workstation === 'host' ? 'host' : a.ws_mode === 'desktop' ? 'desktop' : 'light');
@@ -24,7 +30,8 @@ const COMPUTERS = [['light', '◫ Light'], ['desktop', '▣ Desktop'], ['host', 
 const computerLabel = (a) => ({ host: '⌂ this machine', desktop: '▣ desktop computer', light: '◫ light computer' })[computerOf(a)];
 const nameOf = (id) => (id === 'user' ? 'You' : id === 'scheduler' ? '⏰ Schedule' : S.agents.get(id)?.name || id);
 const ago = (ts) => { const s = (Date.now() - ts) / 1000; return s < 45 ? 'just now' : s < 3600 ? `${Math.round(s / 60)}m ago` : s < 86400 ? `${Math.round(s / 3600)}h ago` : `${Math.round(s / 86400)}d ago`; };
-const live = () => [...S.agents.values()].filter((a) => !a.archived);
+const liveAll = () => [...S.agents.values()].filter((a) => !a.archived);
+const live = () => liveAll().filter(inWf);
 const busy = (a) => a && (a.status === 'working' || a.status === 'waiting');
 
 async function api(path, opts = {}) {
@@ -70,14 +77,19 @@ async function load() {
   S.agents = new Map(st.agents.map((a) => [a.id, a]));
   S.tasks = new Map(st.tasks.map((t) => [t.id, t]));
   S.approvals = new Map(st.approvals.map((a) => [a.id, a]));
-  Object.assign(S, { settings: st.settings, rateLimit: st.rateLimit, capacity: st.capacity, models: st.models, limits: st.limits || {}, schedules: st.schedules || [] });
-  renderTop(); renderApprovals(); renderTasks(); renderTeam(); renderStrip();
+  Object.assign(S, { settings: st.settings, rateLimit: st.rateLimit, capacity: st.capacity, models: st.models, limits: st.limits || {}, schedules: st.schedules || [],
+    workflows: st.workflows || [], bridges: st.bridges || [], templates: st.templates || [] });
+  const qp0 = new URLSearchParams(location.search);
+  if (qp0.get('wf')) S.wf = qp0.get('wf');
+  if (!wfById(S.wf)) S.wf = 'main';
+  renderWfTabs(); renderTop(); renderApprovals(); renderTasks(); renderTeam(); renderStrip();
   renderGraph(); requestAnimationFrame(() => fit(false));
   const qp = new URLSearchParams(location.search);
   const want = qp.get('agent') || store.get('relay.sel');
   if (qp.get('view')) setView(qp.get('view'));
   if (qp.get('tab')) setTab(qp.get('tab'));
-  await selectAgent(S.agents.has(want) && !S.agents.get(want).archived ? want : 'chief');
+  const okWant = S.agents.has(want) && !S.agents.get(want).archived && inWf(S.agents.get(want));
+  await selectAgent(okWant ? want : S.selByWf[S.wf] && S.agents.get(S.selByWf[S.wf]) && !S.agents.get(S.selByWf[S.wf]).archived ? S.selByWf[S.wf] : chiefId());
   if (qp.get('panel')) openPanel();
 }
 
@@ -88,15 +100,22 @@ function connect() {
   es.addEventListener('agent', (e) => {
     const a = JSON.parse(e.data); const prev = S.agents.get(a.id);
     S.agents.set(a.id, a);
-    renderGraph(); renderTop(); renderStrip(); renderTeam();
+    renderTop(); renderWfTabs();
+    if (inWf(a) || (prev && inWf(prev))) { renderGraph(); renderStrip(); renderTeam(); }
     if (a.id === S.selected) { renderChatHead(); renderTyping(); renderPanel(); }
     if (prev && prev.activity !== a.activity) tickActivity(a.id);
   });
-  es.addEventListener('task', (e) => { const t = JSON.parse(e.data); S.tasks.set(t.id, t); renderTasks(); renderTop(); renderGraph(); });
+  es.addEventListener('task', (e) => { const t = JSON.parse(e.data); S.tasks.set(t.id, t); renderTasks(); renderTop(); if (inWf(S.agents.get(t.agent_id))) renderGraph(); });
+  es.addEventListener('workflows', (e) => {
+    const d = JSON.parse(e.data); S.workflows = d.workflows; S.bridges = d.bridges;
+    if (!wfById(S.wf)) switchWorkflow('main'); else { renderWfTabs(); renderGraph(); autoFrame(); }
+    if ($('#dlg-wf').open && $('#dlg-wf').dataset.kind === 'menu') wfMenu(S.wf);
+  });
+  es.addEventListener('templates', (e) => { S.templates = JSON.parse(e.data); if ($('#settings').classList.contains('open')) renderSettings(); });
   es.addEventListener('approval', (e) => {
     const a = JSON.parse(e.data);
     if (a.status === 'pending') { S.approvals.set(a.id, a); notify(a); } else S.approvals.delete(a.id);
-    renderApprovals(); renderTop();
+    renderApprovals(); renderTop(); renderWfTabs();
   });
   es.addEventListener('event', (e) => {
     const ev = JSON.parse(e.data); const list = S.events.get(ev.agent_id);
@@ -105,7 +124,13 @@ function connect() {
     if (ev.kind === 'failed') { burst(ev.agent_id, 'var(--rose)'); nodeFx(ev.agent_id, 'shake'); }
     if (ev.kind === 'spawn') { autoFrame(); setTimeout(() => focusNodes([ev.data.child, ev.agent_id]), 900); }
   });
-  es.addEventListener('flow', (e) => { const f = JSON.parse(e.data); comet(f.from, f.to, f.type, f.task); });
+  es.addEventListener('flow', (e) => {
+    const f = JSON.parse(e.data); const A = S.agents.get(f.from), B = S.agents.get(f.to);
+    // across a bridge: in each workflow, the comet uses the bridge node as the far end
+    const from = inWf(A) ? f.from : inWf(B) ? `bridge:${wfOf(A)}` : null;
+    const to = inWf(B) ? f.to : inWf(A) ? `bridge:${wfOf(B)}` : null;
+    if (from && to) comet(from, to, f.type, f.task);
+  });
   es.addEventListener('ratelimit', (e) => { S.rateLimit = JSON.parse(e.data); renderTop(); renderSettingsStatus(); });
   es.addEventListener('capacity', (e) => { S.capacity = JSON.parse(e.data); renderTop(); renderSettingsStatus(); });
   es.addEventListener('settings', (e) => { S.settings = JSON.parse(e.data); renderTop(); if ($('#settings').classList.contains('open') && !$('#settings').contains(document.activeElement)) renderSettings(); });
@@ -121,7 +146,7 @@ function notify(a) {
 
 // ═════════════════════════ top bar ═════════════════════════
 function renderTop() {
-  const L = live(); const working = L.filter(busy).length;
+  const L = liveAll(); const working = L.filter(busy).length;
   const queued = [...S.tasks.values()].filter((t) => t.status === 'queued').length;
   const set = (sel, v, zeroOk) => { const el = $(sel); el.textContent = v; el.toggleAttribute('data-zero', !v && !zeroOk); };
   set('#st-agents', L.length, true); set('#st-working', working); set('#st-queued', queued); set('#st-approvals', S.approvals.size);
@@ -190,9 +215,15 @@ mqMid.addEventListener('change', () => { closePanel(); fit(true); });
 // ═════════════════════════ flow engine ═════════════════════════
 const COL = 282, ROW_GAP = 92;
 let TARGET = {}, DISP = {};
-const nodeW = (id) => (id === 'chief' ? 262 : 232);
+const nodeW = (id) => (String(id).startsWith('bridge:') ? 200 : isChief(S.agents.get(id)) ? 262 : 232);
 const H = (id) => S.heights[id] || 112;
-const visibleAgents = () => [...S.agents.values()].filter((a) => !a.archived || S.showRetired);
+const visibleAgents = () => [...S.agents.values()].filter((a) => inWf(a) && (!a.archived || S.showRetired));
+// bridges touching this workflow, as {id:'bridge:<other>', other, dir}
+const bridgeNodes = () => S.bridges.filter((b) => b.a === S.wf || b.b === S.wf).map((b) => {
+  const other = b.a === S.wf ? b.b : b.a;
+  const dir = b.mode === 'two-way' ? 'two-way' : b.a === S.wf ? 'send' : 'receive';
+  return { id: `bridge:${other}`, other, dir, bridge: b };
+}).filter((n) => wfById(n.other));
 
 function autoLayout() {
   const vis = visibleAgents(); const ids = new Set(vis.map((a) => a.id));
@@ -213,7 +244,16 @@ function autoLayout() {
   for (const id in pos) { pos[id].x -= shift; pos[id].y = rowY[depthOf[id]]; }
   return pos;
 }
-function computeTargets() { const auto = autoLayout(); TARGET = {}; for (const id in auto) TARGET[id] = S.manual[id] || auto[id]; }
+function computeTargets() {
+  const auto = autoLayout(); TARGET = {}; for (const id in auto) TARGET[id] = S.manual[id] || auto[id];
+  const c = TARGET[chiefId()]; if (!c) return;
+  bridgeNodes().forEach((n, i) => { TARGET[n.id] = S.manual[`${S.wf}|${n.id}`] || { x: c.x - nodeW(chiefId()) / 2 - 170, y: c.y + i * 86 - (bridgeNodes().length - 1) * 43 }; });
+}
+function bridgeHTML(n) {
+  const w = wfById(n.other);
+  const label = { 'two-way': '⇄ two-way bridge', send: '→ sends work there', receive: '← receives work from there' }[n.dir];
+  return `<div class="card"><div class="in"><span class="bi">${n.dir === 'two-way' ? '⇄' : n.dir === 'send' ? '→' : '←'}</span><div class="meta" style="min-width:0"><div class="name">${esc(w.icon)} ${esc(w.name)}</div><div class="role">${label}</div></div></div></div>`;
+}
 
 function nodeHTML(a) {
   const queued = [...S.tasks.values()].filter((t) => t.agent_id === a.id && t.status === 'queued').length;
@@ -239,7 +279,8 @@ function renderGraph() {
     let el = host.querySelector(`.node[data-id="${CSS.escape(a.id)}"]`);
     if (!el || el.classList.contains('leave')) {
       el = document.createElement('div'); el.dataset.id = a.id; host.appendChild(el);
-      const from = a.parent_id && DISP[a.parent_id] ? { x: DISP[a.parent_id].x, y: DISP[a.parent_id].y + H(a.parent_id) * 0.5 } : null;
+      // newly spawned agents emerge from their manager; on first render / tab switch they just appear in place
+      const from = renderGraph.ready && a.parent_id && DISP[a.parent_id] ? { x: DISP[a.parent_id].x, y: DISP[a.parent_id].y + H(a.parent_id) * 0.5 } : null;
       DISP[a.id] = from || { ...(TARGET[a.id] || { x: 0, y: 0 }) };
       if (renderGraph.ready && !reduced) { el.classList.add('enter'); setTimeout(() => el.classList.remove('enter'), 800); }
     }
@@ -248,6 +289,13 @@ function renderGraph() {
     el.className = `${cls} ${keep}`.trim();
     el.style.setProperty('--h', hue(a));
     const html = nodeHTML(a); if (el._html !== html) { el.innerHTML = html; el._html = html; }
+  }
+  for (const n of bridgeNodes()) {
+    seen.add(n.id); const w = wfById(n.other);
+    let el = host.querySelector(`.node[data-id="${CSS.escape(n.id)}"]`);
+    if (!el) { el = document.createElement('div'); el.dataset.id = n.id; host.appendChild(el); DISP[n.id] = { ...(TARGET[n.id] || { x: 0, y: 0 }) }; if (renderGraph.ready && !reduced) { el.classList.add('enter'); setTimeout(() => el.classList.remove('enter'), 800); } }
+    el.className = `node bridge ${el.classList.contains('enter') ? 'enter' : ''}`.trim(); el.style.setProperty('--h', w.hue ?? 195);
+    const html = bridgeHTML(n); if (el._html !== html) { el.innerHTML = html; el._html = html; }
   }
   for (const el of $$('.node', host)) {
     if (!seen.has(el.dataset.id) && !el.classList.contains('leave')) {
@@ -271,23 +319,30 @@ function edgeD(pid, cid) {
   const dy = Math.max(40, Math.abs(y2 - y1) * 0.5);
   return { d: `M${x1},${y1} C${x1},${y1 + dy} ${x2},${y2 - dy} ${x2},${y2}`, x1, y1, x2, y2 };
 }
+function bridgeD(cid, bid) {
+  const p = DISP[cid], c = DISP[bid]; if (!p || !c) return null;
+  const x1 = p.x - nodeW(cid) / 2, y1 = p.y + H(cid) / 2, x2 = c.x + nodeW(bid) / 2, y2 = c.y + H(bid) / 2;
+  return { d: `M${x1},${y1} C${x1 - 70},${y1} ${x2 + 70},${y2} ${x2},${y2}`, x1, y1, x2, y2 };
+}
 function syncEdges() {
   const want = new Map();
   for (const a of visibleAgents()) if (a.parent_id && visibleAgents().some((p) => p.id === a.parent_id)) want.set(a.id, a);
+  for (const n of bridgeNodes()) want.set(n.id, { id: n.id, bridge: n, parent_id: chiefId(), hue: wfById(n.other)?.hue ?? 195 });
   for (const [id, e] of EDGES) if (!want.has(id)) { e.path.remove(); e.grad.remove(); e.sparks.forEach((s) => s.remove()); EDGES.delete(id); }
   for (const [id, a] of want) {
     let e = EDGES.get(id);
     if (!e) {
       const grad = document.createElementNS(NS, 'linearGradient'); grad.id = `g-${id}`; grad.setAttribute('gradientUnits', 'userSpaceOnUse');
       grad.innerHTML = '<stop offset="0"/><stop offset="1"/>'; $('#edge-defs').appendChild(grad);
-      const path = document.createElementNS(NS, 'path'); path.id = `e-${id}`; path.setAttribute('class', 'edge'); path.setAttribute('stroke', `url(#g-${id})`);
+      const path = document.createElementNS(NS, 'path'); path.id = `e-${id.replace(':', '_')}`; path.setAttribute('class', a.bridge ? 'edge bridge-edge' : 'edge'); path.setAttribute('stroke', `url(#g-${id.replace(':', '_')})`);
+      grad.id = `g-${id.replace(':', '_')}`;
       $('#edge-layer').appendChild(path);
       e = { path, grad, sparks: [], active: false }; EDGES.set(id, e);
     }
     const parent = S.agents.get(a.parent_id);
     const [s0, s1] = e.grad.children;
     s0.setAttribute('stop-color', `hsl(${hue(parent)} 90% 66%)`); s1.setAttribute('stop-color', `hsl(${hue(a)} 90% 66%)`);
-    const active = !a.archived && busy(a);
+    const active = !a.bridge && !a.archived && busy(a);
     e.path.classList.toggle('active', active); e.path.classList.toggle('ghost', !!a.archived);
     if (active && !e.active && !reduced) {
       e.sparks = [0, 0.55, 1.1].map((delay) => {
@@ -302,7 +357,10 @@ function syncEdges() {
 }
 function drawEdges() {
   for (const [id, e] of EDGES) {
-    const a = S.agents.get(id); const g = a && edgeD(a.parent_id, id); if (!g) continue;
+    let g;
+    if (id.startsWith('bridge:')) g = bridgeD(chiefId(), id);
+    else { const a = S.agents.get(id); g = a && edgeD(a.parent_id, id); }
+    if (!g) continue;
     e.path.setAttribute('d', g.d);
     e.grad.setAttribute('x1', g.x1); e.grad.setAttribute('y1', g.y1); e.grad.setAttribute('x2', g.x2); e.grad.setAttribute('y2', g.y2 + 0.01);
   }
@@ -337,12 +395,15 @@ function burst(id, color) {
 // a glowing comet carrying a task (or result) between two agents
 function comet(from, to, type, taskId) {
   const a = DISP[from], b = DISP[to]; if (!a || !b || reduced) return;
+  const viaBridge = String(from).startsWith('bridge:') || String(to).startsWith('bridge:');
   const down = b.y > a.y + 10;
   const x1 = a.x, y1 = down ? a.y + H(from) : a.y, x2 = b.x, y2 = down ? b.y : b.y + H(to);
   const flat = Math.abs(y2 - y1) < 30;
   const dy = Math.max(60, Math.abs(y2 - y1) * 0.5) * (down || flat ? 1 : -1);
-  const d = flat ? `M${x1},${a.y + H(from)} C${x1},${a.y + H(from) + 110} ${x2},${b.y + H(to) + 110} ${x2},${b.y + H(to)}` : `M${x1},${y1} C${x1},${y1 + dy} ${x2},${y2 - dy} ${x2},${y2}`;
-  const color = type === 'report' ? 'var(--mint)' : `hsl(${hue(S.agents.get(from))} 95% 70%)`;
+  const side = (id, p, other) => (p.x > other.x ? p.x - nodeW(id) / 2 : p.x + nodeW(id) / 2);
+  const d = viaBridge ? `M${side(from, a, b)},${a.y + H(from) / 2} C${(side(from, a, b) + side(to, b, a)) / 2},${a.y + H(from) / 2} ${(side(from, a, b) + side(to, b, a)) / 2},${b.y + H(to) / 2} ${side(to, b, a)},${b.y + H(to) / 2}`
+    : flat ? `M${x1},${a.y + H(from)} C${x1},${a.y + H(from) + 110} ${x2},${b.y + H(to) + 110} ${x2},${b.y + H(to)}` : `M${x1},${y1} C${x1},${y1 + dy} ${x2},${y2 - dy} ${x2},${y2}`;
+  const color = type === 'report' ? 'var(--mint)' : String(from).startsWith('bridge:') ? `hsl(${wfById(from.slice(7))?.hue ?? 195} 95% 70%)` : `hsl(${hue(S.agents.get(from))} 95% 70%)`;
   const g = document.createElementNS(NS, 'g'); g.setAttribute('filter', 'url(#glow)');
   const path = document.createElementNS(NS, 'path'); path.setAttribute('d', d); path.setAttribute('fill', 'none'); path.setAttribute('stroke', color); path.setAttribute('stroke-width', '2'); path.setAttribute('stroke-opacity', '0');
   g.appendChild(path);
@@ -434,7 +495,9 @@ function endPtr(e) {
   if (pinch) { if (ptrs.size < 2) pinch = null; drag = null; return; }
   if (!drag) return;
   const d = drag; drag = null;
+  if (d.moved && d.node?.startsWith('bridge:')) { S.manual[`${S.wf}|${d.node}`] = S.manual[d.node]; delete S.manual[d.node]; }
   if (d.moved && d.node) store.set('relay.positions', S.manual);
+  if (!d.moved && d.node?.startsWith('bridge:')) { switchWorkflow(d.node.slice(7)); return; }
   if (!d.moved && d.node) { selectAgent(d.node); openPanel(); }
   if (!d.moved && !d.node) {
     const now = performance.now();
@@ -488,9 +551,9 @@ $('#team-list').addEventListener('click', (e) => { const b = e.target.closest('.
 
 // ═════════════════════════ chat ═════════════════════════
 async function selectAgent(id) {
-  if (!S.agents.has(id)) id = 'chief';
+  if (!S.agents.has(id) || !inWf(S.agents.get(id))) id = chiefId();
   const changed = S.selected !== id;
-  S.selected = id; store.set('relay.sel', id);
+  S.selected = id; store.set('relay.sel', id); S.selByWf[S.wf] = id; store.set('relay.selByWf', S.selByWf);
   renderGraph(); renderStrip(); renderChatHead(); renderPanel(true);
   if (!changed && S.events.has(id) && $('#feed').childElementCount) return;
   $('#feed').innerHTML = '';
@@ -499,7 +562,7 @@ async function selectAgent(id) {
 }
 function renderStrip() {
   $('#strip').innerHTML = treeOrder(live()).map(([a]) => `<button data-id="${esc(a.id)}" class="${a.id === S.selected ? 'on' : ''}" style="--h:${hue(a)}" title="${esc(a.role)}">
-    <span class="av" style="--h:${hue(a)}">${esc(a.icon)}</span><i class="sd ${a.status}"></i>${esc(a.id === 'chief' ? 'Chief' : a.name)}</button>`).join('');
+    <span class="av" style="--h:${hue(a)}">${esc(a.icon)}</span><i class="sd ${a.status}"></i>${esc(isChief(a) ? 'Chief' : a.name)}</button>`).join('');
   $('#strip').hidden = live().length < 2;
 }
 $('#strip').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) selectAgent(b.dataset.id); });
@@ -507,7 +570,7 @@ function renderChatHead() {
   const a = S.agents.get(S.selected); if (!a) return;
   $('#chat-who').innerHTML = `<div class="av" style="--h:${hue(a)}">${esc(a.icon)}</div><div class="meta"><b>${esc(a.name)} ${a.archived ? '' : `<button class="model-pill ${a.model === 'fable' ? 'fable' : ''}" id="model-pill" title="Change model">${esc(modelLabel(a))} ▾</button>`}</b><small>${a.archived ? 'retired' : busy(a) ? esc(a.activity || 'working…') : esc(a.role)}</small></div>`;
   const m = $('#msg');
-  m.placeholder = a.archived ? 'This agent is retired' : a.id === 'chief' ? 'Tell the Chief what you need…' : `Give ${a.name} a task directly…`;
+  m.placeholder = a.archived ? 'This agent is retired' : isChief(a) ? `Tell the ${S.wf === 'main' ? '' : `${wfById(S.wf)?.name} `}Chief what you need…` : `Give ${a.name} a task directly…`;
   m.disabled = !!a.archived;
   m.setAttribute('enterkeyhint', isMobile() ? 'enter' : 'send');
   renderSuggest();
@@ -521,7 +584,7 @@ const SUGGEST = [
 ];
 function renderSuggest() {
   const list = S.events.get(S.selected);
-  $('#suggest').innerHTML = S.selected === 'chief' && list && !list.length ? SUGGEST.map((s) => `<button type="button">${esc(s)}</button>`).join('') : '';
+  $('#suggest').innerHTML = isChief(S.agents.get(S.selected)) && list && !list.length ? SUGGEST.map((s) => `<button type="button">${esc(s)}</button>`).join('') : '';
 }
 $('#suggest').onclick = (e) => { const b = e.target.closest('button'); if (b) { $('#msg').value = b.textContent; $('#msg').focus(); autosize(); } };
 
@@ -530,7 +593,7 @@ function renderFeed() {
   const list = S.events.get(S.selected) || [];
   if (!list.length) {
     const a = S.agents.get(S.selected);
-    feed.innerHTML = `<div class="empty"><div class="orb"></div><div class="big">${a?.id === 'chief' ? 'What should the team work on?' : `${esc(a?.name)} is ready.`}</div>${a?.id === 'chief' ? 'The Chief plans the work, builds the agents it needs and reports back. Watch it happen in Flow.' : 'Send a direct task, or let the Chief delegate to it.'}</div>`;
+    feed.innerHTML = `<div class="empty"><div class="orb"></div><div class="big">${isChief(a) ? `What should ${S.wf === 'main' ? 'the team' : esc(wfById(S.wf)?.name)} work on?` : `${esc(a?.name)} is ready.`}</div>${isChief(a) ? 'The Chief plans the work, builds the agents it needs and reports back. Watch it happen in Flow.' : 'Send a direct task, or let the Chief delegate to it.'}</div>`;
   }
   for (const ev of list) appendEvent(ev, false);
   renderTyping(); renderSuggest();
@@ -649,13 +712,13 @@ function renderPanel(force) {
   const mine = [...S.tasks.values()].filter((t) => t.agent_id === a.id);
   const saved = (k) => `<b class="saved" data-saved="${k}">saved ✓</b>`;
   ov.innerHTML = `
-    ${a.id === 'chief' ? '' : `<div class="row2 icon-row"><label class="f"><span>Icon</span><input data-field="icon" value="${esc(a.icon)}" maxlength="4" class="icon-in" style="text-align:center;font-size:19px"></label>
+    ${isChief(a) ? '' : `<div class="row2 icon-row"><label class="f"><span>Icon</span><input data-field="icon" value="${esc(a.icon)}" maxlength="4" class="icon-in" style="text-align:center;font-size:19px"></label>
       <label class="f"><span>Name ${saved('name')}</span><input data-field="name" value="${esc(a.name)}" maxlength="40"></label></div>
       <label class="f"><span>Role ${saved('role')}</span><input data-field="role" value="${esc(a.role)}" maxlength="200"></label>`}
-    <label class="f"><span>${a.id === 'chief' ? 'Standing instructions' : 'Instructions'} ${saved('instructions')}</span><textarea data-field="instructions" rows="4" placeholder="${a.id === 'chief' ? 'e.g. I live in Austin. Keep reports short. Never spend money without asking.' : 'How it should work, tone, boundaries…'}">${esc(a.instructions)}</textarea></label>
+    <label class="f"><span>${isChief(a) ? 'Standing instructions' : 'Instructions'} ${saved('instructions')}</span><textarea data-field="instructions" rows="4" placeholder="${isChief(a) ? 'e.g. I live in Austin. Keep reports short. Never spend money without asking.' : 'How it should work, tone, boundaries…'}">${esc(a.instructions)}</textarea></label>
     <label class="f"><span>Model</span>${seg('model', MODELS.map(([v, l]) => [v, l]), a.model)}</label>
     <label class="f"><span>Autonomy</span>${seg('autonomy', [['ask', 'Ask first'], ['trusted', 'Trusted']], a.autonomy)}</label>
-    ${a.id === 'chief' ? '' : `<label class="f"><span>Reports to</span><select data-field="parent_id">${parents.map((p) => `<option value="${esc(p.id)}" ${p.id === a.parent_id ? 'selected' : ''}>${esc(p.icon)} ${esc(p.name)}</option>`).join('')}</select></label>`}
+    ${isChief(a) ? '' : `<label class="f"><span>Reports to</span><select data-field="parent_id">${parents.map((p) => `<option value="${esc(p.id)}" ${p.id === a.parent_id ? 'selected' : ''}>${esc(p.icon)} ${esc(p.name)}</option>`).join('')}</select></label>`}
     <div class="f"><span>Always allowed</span><div class="tools-allowed">${a.allowed_tools.length ? a.allowed_tools.map((t) => `<span>${esc(t.replace(/^mcp__/, ''))}<button type="button" data-rm="${esc(t)}" title="Revoke">×</button></span>`).join('') : '<em class="note" style="margin:0">Nothing yet. Pick "Always" on an approval to add one.</em>'}</div></div>
     <div class="f"><span>Schedules</span><div id="sched-list"></div>
       ${a.archived ? '' : `<div class="sched-new"><input id="sched-task" placeholder="e.g. Check my inbox and summarize anything urgent" style="background:#04050a;border:1px solid var(--line-2);border-radius:11px;padding:10px 12px;outline:0">
@@ -664,7 +727,7 @@ function renderPanel(force) {
       <span>memory</span><b>${a.session_id ? 'active session' : 'fresh'}</b><span>since</span><b>${ago(a.created_at)}</b></div>
     <div class="row-actions">
       <button class="btn sm" data-act="reset" title="Start a fresh conversation next time">↺ Clear memory</button>
-      ${a.id === 'chief' || a.archived ? '' : '<button class="btn danger sm" data-act="retire">Retire</button>'}
+      ${isChief(a) || a.archived ? '' : '<button class="btn danger sm" data-act="retire">Retire</button>'}
     </div>`;
   renderSchedules(); renderComputer();
 }
@@ -704,7 +767,7 @@ $('#agent-panel').addEventListener('click', async (e) => {
   if (act === 'message') { closePanel(); setView('chat'); setTimeout(() => $('#msg').focus(), 250); return; }
   if (act === 'retire' && !confirm(`Retire ${a.name}? Its queued tasks are cancelled${a.workstation === 'isolated' ? ' and its computer is deleted' : ''}.`)) return;
   try {
-    if (act === 'retire') { await api(`/api/agents/${encodeURIComponent(a.id)}`, { method: 'DELETE' }); closePanel(); selectAgent(a.parent_id || 'chief'); }
+    if (act === 'retire') { await api(`/api/agents/${encodeURIComponent(a.id)}`, { method: 'DELETE' }); closePanel(); selectAgent(a.parent_id || chiefId()); }
     else { await api(`/api/agents/${encodeURIComponent(a.id)}/${act}`, { method: 'POST' }); toast(act === 'stop' ? 'Stopped' : 'Memory cleared'); }
   } catch (err) { toast(err.message, true); }
 });
@@ -763,7 +826,7 @@ $('#tab-computer').addEventListener('click', async (e) => {
 
 // ═════════════════════════ tasks ═════════════════════════
 function taskRows(filter, onlyAgent) {
-  const list = [...S.tasks.values()].filter((t) => t.type === 'task' && (!onlyAgent || t.agent_id === onlyAgent)).sort((a, b) => b.id - a.id)
+  const list = [...S.tasks.values()].filter((t) => t.type === 'task' && inWf(S.agents.get(t.agent_id)) && (!onlyAgent || t.agent_id === onlyAgent)).sort((a, b) => b.id - a.id)
     .filter((t) => filter === 'all' || (filter === 'active' ? ['queued', 'running'].includes(t.status) : ['done', 'failed', 'cancelled'].includes(t.status)));
   if (!list.length) return `<div class="empty-note">${filter === 'active' ? 'Nothing running. The team is idle.' : 'No tasks yet.'}</div>`;
   return list.map((t) => {
@@ -802,7 +865,7 @@ function renderApprovals() {
         <div class="acts"><button class="allow" data-d="answer">Answer</button><button class="deny" data-d="deny">Dismiss</button></div></div>`;
     } else {
       const inp = a.input || {}; const detail = inp.command || inp.file_path || inp.url || JSON.stringify(inp, null, 2);
-      el.innerHTML = `<div class="ap-h"><div class="t">⚠ Approval needed</div><div class="who2">${esc(ag?.icon)} ${esc(ag?.name)} wants to use <b>${esc(a.tool.replace(/^mcp__/, ''))}</b></div><span class="chev">▾</span></div>
+      el.innerHTML = `<div class="ap-h"><div class="t">⚠ Approval needed${wfOf(ag) !== 'main' || S.workflows.length > 1 ? `<span class="wfl">· ${esc(wfById(wfOf(ag))?.name || '')}</span>` : ''}</div><div class="who2">${esc(ag?.icon)} ${esc(ag?.name)} wants to use <b>${esc(a.tool.replace(/^mcp__/, ''))}</b></div><span class="chev">▾</span></div>
         <div class="ap-b"><pre>${esc(String(detail).slice(0, 1500))}</pre>
         <div class="acts"><button class="allow" data-d="allow">Allow</button><button class="always" data-d="always">Always</button><button class="deny" data-d="deny">Deny</button></div></div>`;
     }
@@ -837,14 +900,15 @@ function statusHTML() {
 }
 function renderSettingsStatus() { const el = $('#status-grid'); if (el) el.innerHTML = statusHTML(); }
 function renderSettings() {
-  const chief = S.agents.get('chief'); const L = S.limits || {};
+  const chief = S.agents.get(chiefId()); const L = S.limits || {};
+  const userTpls = S.templates.filter((t) => !t.builtin);
   $('#settings-body').innerHTML = `
     <div class="drawer-top"><div><h2>Settings</h2><p class="note" style="margin-top:2px">Changes save instantly.</p></div><button class="icon-btn" data-close aria-label="Close">✕</button></div>
     <section style="border:0;padding-top:0;margin-top:14px"><h3>◔ Status</h3>
       <div class="status-grid" id="status-grid">${statusHTML()}</div>
       <div class="row-actions"><button class="btn ${S.settings.paused ? 'primary' : ''}" data-act="pause">${S.settings.paused ? '▶ Resume team' : '⏸ Pause team'}</button></div>
     </section>
-    <section><h3>♛ Chief of Staff</h3>
+    <section><h3>♛ Chief of Staff <em>${esc(wfById(S.wf)?.name || 'Main')} workflow</em></h3>
       <label class="f"><span>Model</span>${seg('chief-model', MODELS.map(([v, l]) => [v, l]), chief?.model)}</label>
       <label class="f"><span>Autonomy on this machine</span>${seg('chief-autonomy', [['ask', 'Ask first'], ['trusted', 'Trusted']], chief?.autonomy)}</label>
       <label class="f"><span>Standing instructions</span><textarea data-chief="instructions" rows="3" placeholder="e.g. I live in Austin. Keep reports short. Never spend money without asking.">${esc(chief?.instructions || '')}</textarea></label>
@@ -866,6 +930,9 @@ function renderSettings() {
       ${range('throttle5h', 'One at a time above (5-hour)', 10, 100, 1, 'pct')}
       ${range('throttleWeek', 'One at a time above (weekly)', 10, 100, 1, 'pct', 'At 100% this never kicks in.')}
     </section>
+    <section><h3>❖ Templates</h3>
+      ${userTpls.length ? `<div class="tpl-grid">${userTpls.map((t) => `<div class="tpl"><span class="ti">${esc(t.icon)}</span><b>${esc(t.name)}</b><p>${esc(t.description || `${t.agents.length} agents`)}</p><div class="tm-icons">${t.agents.map((x) => esc(x.icon)).join('')}</div><button class="del" data-del-tpl="${esc(t.id)}" title="Delete template">✕</button></div>`).join('')}</div>` : '<p class="note">No saved templates yet. Open a workflow\'s ⋯ menu and choose “Save as template”.</p>'}
+    </section>
     <section><h3>⌁ Access & alerts</h3>
       <div class="kv"><span>remote</span><b>${L.remoteUrl ? `<a href="${esc(L.remoteUrl)}" target="_blank" rel="noopener">${esc(L.remoteUrl.replace('https://', ''))}</a>` : 'Tailscale not detected'}</b><span>owner</span><b>${esc(L.owner || '—')}</b><span>shared</span><b>${esc(L.shared || '')}</b></div>
       <div class="row-actions"><button class="btn sm" data-act="notify">🔔 ${'Notification' in window && Notification.permission === 'granted' ? 'Notifications on' : 'Enable notifications'}</button><button class="btn sm" data-act="defaults">Reset limits</button></div>
@@ -879,7 +946,7 @@ $('#settings').addEventListener('input', (e) => {
     clearTimeout(setTimer); setTimer = setTimeout(() => api('/api/settings', { method: 'POST', body: { [r.dataset.set]: Number(r.value) } }).then(() => toast('Saved')).catch((err) => toast(err.message, true)), 350);
   }
   const c = e.target.closest('[data-chief]');
-  if (c) { clearTimeout(setTimer); setTimer = setTimeout(() => patchAgent('chief', { [c.dataset.chief]: c.value }).then(() => toast('Saved')), 700); }
+  if (c) { clearTimeout(setTimer); setTimer = setTimeout(() => patchAgent(chiefId(), { [c.dataset.chief]: c.value }).then(() => toast('Saved')), 700); }
 });
 $('#settings').addEventListener('click', async (e) => {
   if (e.target.closest('[data-close]')) return closeSettings();
@@ -887,13 +954,15 @@ $('#settings').addEventListener('click', async (e) => {
   if (sb) {
     const sg = sb.closest('.seg'); $$('button', sg).forEach((x) => x.classList.toggle('on', x === sb));
     try {
-      if (sg.dataset.name.startsWith('chief-')) await patchAgent('chief', { [sg.dataset.name.slice(6)]: sb.dataset.v });
+      if (sg.dataset.name.startsWith('chief-')) await patchAgent(chiefId(), { [sg.dataset.name.slice(6)]: sb.dataset.v });
       else if (sg.dataset.name === 'defaultComputerChoice') await api('/api/settings', { method: 'POST', body: sb.dataset.v === 'host' ? { defaultComputer: 'host' } : { defaultComputer: 'isolated', defaultComputerMode: sb.dataset.v } });
       else await api('/api/settings', { method: 'POST', body: { [sg.dataset.name]: sb.dataset.v } });
       toast('Saved');
     } catch (err) { toast(err.message, true); }
     return;
   }
+  const dt = e.target.closest('[data-del-tpl]');
+  if (dt) { if (confirm('Delete this template? Workflows made from it are not affected.')) await api(`/api/templates/${dt.dataset.delTpl}`, { method: 'DELETE' }); return; }
   const act = e.target.closest('[data-act]')?.dataset.act;
   if (act === 'pause') { await api('/api/settings', { method: 'POST', body: { paused: !S.settings.paused } }); setTimeout(renderSettings, 150); }
   if (act === 'notify' && 'Notification' in window) { await Notification.requestPermission(); renderSettings(); }
@@ -903,7 +972,7 @@ $('#settings').addEventListener('click', async (e) => {
 // ═════════════════════════ new agent dialog ═════════════════════════
 const dlg = $('#dlg-new'), fnew = $('#form-new');
 $$('.seg', fnew).forEach((s) => s.addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) $$('button', s).forEach((x) => x.classList.toggle('on', x === b)); }));
-function openNewAgent(parent = 'chief') {
+function openNewAgent(parent = chiefId()) {
   fnew.reset();
   const defComp = S.settings.defaultComputer === 'host' ? 'host' : S.settings.defaultComputerMode || 'light';
   for (const [name, v] of [['model', S.settings.defaultModel], ['computer', defComp], ['kind', 'standing'], ['autonomy', 'ask']]) {
@@ -912,15 +981,125 @@ function openNewAgent(parent = 'chief') {
   $('#new-parent').innerHTML = treeOrder(live()).map(([a, d]) => `<option value="${esc(a.id)}" ${a.id === parent ? 'selected' : ''}>${'  '.repeat(d)}${esc(a.icon)} ${esc(a.name)}</option>`).join('');
   dlg.showModal(); if (!isMobile()) fnew.elements.name.focus();
 }
-$('#new-agent').onclick = () => openNewAgent(S.agents.get(S.selected)?.archived ? 'chief' : S.selected);
-$('#new-agent-2').onclick = () => openNewAgent('chief');
+$('#new-agent').onclick = () => openNewAgent(S.agents.get(S.selected)?.archived ? chiefId() : S.selected);
+$('#new-agent-2').onclick = () => openNewAgent(chiefId());
 dlg.addEventListener('close', async () => {
   if (dlg.returnValue !== 'ok') return;
   const fd = Object.fromEntries(new FormData(fnew));
   $$('.seg', fnew).forEach((s) => (fd[s.dataset.name] = $('.on', s)?.dataset.v));
+  fd.workflow_id = S.wf;
   try { const { agent } = await api('/api/agents', { method: 'POST', body: fd }); toast(`${agent.name} joined the team`); selectAgent(agent.id); }
   catch (err) { toast(err.message, true); }
 });
+
+// ═════════════════════════ workflows (tabs) ═════════════════════════
+function wfStats(id) {
+  const ag = liveAll().filter((a) => wfOf(a) === id);
+  return { working: ag.filter(busy).length, needs: [...S.approvals.values()].some((p) => wfOf(S.agents.get(p.agent_id)) === id) };
+}
+function renderWfTabs() {
+  $('#wftabs').innerHTML = S.workflows.map((w) => {
+    const st = wfStats(w.id);
+    return `<button class="wft ${w.id === S.wf ? 'on' : ''}" data-wf="${esc(w.id)}" style="--h:${w.hue ?? 82}" title="${esc(w.name)}">
+      <span class="wi">${esc(w.icon)}</span><span class="wn">${esc(w.name)}</span>
+      ${st.working ? `<span class="wc"><span class="spin"></span>${st.working}</span>` : ''}${st.needs ? '<span class="wd" title="Needs you"></span>' : ''}
+      <span class="wmenu" data-wf-menu="${esc(w.id)}" title="Workflow options" role="button">⋯</span></button>`;
+  }).join('') + '<button class="wft-add" id="wf-add" title="New workflow">＋ New workflow</button>';
+  const w = wfById(S.wf);
+  if (w) { $('#wf-switch-icon').textContent = w.icon; $('#wf-switch-name').textContent = w.name; }
+}
+$('#wftabs').addEventListener('click', (e) => {
+  if (e.target.closest('#wf-add')) return newWorkflowDialog();
+  const m = e.target.closest('[data-wf-menu]'); if (m) { e.stopPropagation(); return wfMenu(m.dataset.wfMenu); }
+  const t = e.target.closest('[data-wf]'); if (t) switchWorkflow(t.dataset.wf);
+});
+$('#wf-switch').onclick = () => wfPicker();
+function switchWorkflow(id) {
+  if (!wfById(id)) id = 'main';
+  if ($('#dlg-wf').open) $('#dlg-wf').close();
+  if (id === S.wf) return;
+  S.wf = id; store.set('relay.wf', id);
+  // fresh canvas for the new workflow (no leave/enter animations across tabs)
+  $('#nodes').innerHTML = ''; for (const [, e] of EDGES) { e.path.remove(); e.grad.remove(); e.sparks.forEach((s) => s.remove()); } EDGES.clear(); DISP = {}; renderGraph.ready = false;
+  renderWfTabs(); renderGraph(); renderStrip(); renderTeam(); renderTasks(); closePanel();
+  requestAnimationFrame(() => fit(false));
+  const want = S.selByWf[id]; selectAgent(want && S.agents.get(want) && !S.agents.get(want).archived ? want : chiefId(id));
+}
+const dlgWf = $('#dlg-wf');
+function openWfDialog(kind, html) { $('#dlg-wf-body').innerHTML = html; dlgWf.dataset.kind = kind; if (!dlgWf.open) dlgWf.showModal(); }
+dlgWf.addEventListener('click', (e) => { if (e.target === dlgWf || e.target.closest('[data-close]')) dlgWf.close(); });
+function wfPicker() {
+  openWfDialog('picker', `<div class="dlg-head"><div><h2>Workflows</h2><p>Separate teams, each with its own Chief.</p></div><button class="icon-btn" data-close aria-label="Close">✕</button></div>
+    ${S.workflows.map((w) => { const st = wfStats(w.id); return `<button class="tm" data-pick-wf="${esc(w.id)}" style="--h:${w.hue ?? 82};margin-top:8px"><div class="av" style="--h:${w.hue ?? 82}">${esc(w.icon)}</div><div class="meta"><div class="nm">${esc(w.name)}${w.id === S.wf ? ' <span class="model-pill">current</span>' : ''}</div><div class="ac">${liveAll().filter((a) => wfOf(a) === w.id).length} agents${st.working ? ` · <span class="s" style="color:var(--lime)">${st.working} working</span>` : ''}${st.needs ? ' · <span style="color:var(--amber)">needs you</span>' : ''}</div></div>${w.id === S.wf ? `<span class="icon-btn" data-wf-menu="${esc(w.id)}">⋯</span>` : ''}</button>`; }).join('')}
+    <div class="dlg-foot"><button class="btn primary" data-new-wf>＋ New workflow</button></div>`);
+}
+function newWorkflowDialog() {
+  const tpls = S.templates;
+  openWfDialog('new', `<div class="dlg-head"><div><h2>New workflow</h2><p>A separate team with its own Chief. It can't talk to other workflows unless you add a bridge.</p></div><button class="icon-btn" data-close aria-label="Close">✕</button></div>
+    <div class="row2 icon-row"><label class="f"><span>Icon</span><input id="nw-icon" maxlength="4" value="✦" style="text-align:center;font-size:19px"></label><label class="f"><span>Name</span><input id="nw-name" maxlength="40" placeholder="e.g. Home projects" autocomplete="off"></label></div>
+    <div class="f"><span>Start from</span></div>
+    <div class="tpl-grid">${tpls.map((t, i) => `<button class="tpl ${t.id === 'tpl-blank' || (!tpls.some((x) => x.id === 'tpl-blank') && i === 0) ? 'on' : ''}" data-tpl="${esc(t.id)}" data-icon="${esc(t.icon)}" data-name="${esc(t.name)}"><span class="ti">${esc(t.icon)}</span><b>${esc(t.name)}</b><p>${esc(t.description || '')}</p>${t.agents.length ? `<div class="tm-icons">♛${t.agents.map((a) => esc(a.icon)).join('')}</div>` : '<div class="tm-icons">♛</div>'}</button>`).join('')}</div>
+    <div class="dlg-foot"><button class="btn ghost-btn" data-close>Cancel</button><button class="btn primary" id="nw-create">Create workflow</button></div>`);
+  setTimeout(() => { if (!isMobile()) $('#nw-name')?.focus(); }, 50);
+}
+function wfMenu(id) {
+  const w = wfById(id); if (!w) return;
+  const links = S.bridges.filter((b) => b.a === id || b.b === id);
+  const others = S.workflows.filter((x) => x.id !== id);
+  openWfDialog('menu', `<div class="dlg-head"><div><h2>${esc(w.icon)} ${esc(w.name)}</h2><p>${liveAll().filter((a) => wfOf(a) === id).length} agents in this workflow.</p></div><button class="icon-btn" data-close aria-label="Close">✕</button></div>
+    <div class="row2 icon-row"><label class="f"><span>Icon</span><input id="wm-icon" maxlength="4" value="${esc(w.icon)}" style="text-align:center;font-size:19px"></label><label class="f"><span>Name</span><input id="wm-name" maxlength="40" value="${esc(w.name)}"></label></div>
+    <div class="row-actions"><button class="btn sm" data-wm="rename">Save name</button></div>
+    <div class="wf-section"><h3>⇄ Bridges</h3><p class="note" style="margin-top:0">Workflows are isolated. A bridge lets this workflow's Chief hand work to another workflow's Chief.</p>
+      ${links.map((b) => { const other = wfById(b.a === id ? b.b : b.a); const dir = b.mode === 'two-way' ? '⇄ two-way' : b.a === id ? '→ sends to' : '← receives from'; return other ? `<div class="bridge-row"><span class="dir">${dir}</span><span>${esc(other.icon)} ${esc(other.name)}</span><button class="icon-btn" data-del-bridge="${b.id}" title="Remove bridge">✕</button></div>` : ''; }).join('') || ''}
+      ${others.length ? `<div class="row2" style="margin-top:10px"><label class="f"><span>Bridge to</span><select id="wm-target">${others.map((o) => `<option value="${esc(o.id)}">${esc(o.icon)} ${esc(o.name)}</option>`).join('')}</select></label>
+        <label class="f"><span>Direction</span>${seg('wm-dir', [['two-way', '⇄ Both'], ['send', '→ Send'], ['receive', '← Receive']], 'two-way')}</label></div>
+        <div class="row-actions"><button class="btn sm" data-wm="bridge">＋ Add bridge</button></div>` : '<p class="note">Create another workflow to bridge to.</p>'}
+    </div>
+    <div class="wf-section"><h3>❖ Save as template</h3><p class="note" style="margin-top:0">Saves the Chief's settings, standing agents and their schedules. One-off agents aren't included.</p>
+      <label class="f"><span>Template name</span><input id="wm-tname" maxlength="40" value="${esc(w.name)}"></label>
+      <label class="f"><span>Description <em>optional</em></span><input id="wm-tdesc" maxlength="200" placeholder="What this team is good at"></label>
+      <div class="row-actions"><button class="btn sm" data-wm="template">Save template</button></div></div>
+    ${id === 'main' ? '' : `<div class="wf-section"><div class="row-actions" style="margin-top:0"><button class="btn danger" data-wm="delete">Delete workflow</button></div><p class="note">Retires all its agents and deletes their computers. Its shared folder is kept.</p></div>`}`);
+  $$('.seg', $('#dlg-wf-body')).forEach((s) => s.addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) $$('button', s).forEach((x) => x.classList.toggle('on', x === b)); }));
+  dlgWf.dataset.wf = id;
+}
+dlgWf.addEventListener('click', async (e) => {
+  const body = $('#dlg-wf-body');
+  const pick = e.target.closest('[data-pick-wf]');
+  const menuBtn = e.target.closest('[data-wf-menu]');
+  if (menuBtn) { e.stopPropagation(); return wfMenu(menuBtn.dataset.wfMenu); }
+  if (pick) return switchWorkflow(pick.dataset.pickWf);
+  if (e.target.closest('[data-new-wf]')) return newWorkflowDialog();
+  const tpl = e.target.closest('[data-tpl]');
+  if (tpl) { $$('[data-tpl]', body).forEach((x) => x.classList.toggle('on', x === tpl)); if (tpl.dataset.tpl !== 'tpl-blank') { const n = $('#nw-name'); if (!n.value) n.placeholder = tpl.dataset.name; $('#nw-icon').value = tpl.dataset.icon; } return; }
+  if (e.target.closest('#nw-create')) {
+    const t = $('[data-tpl].on', body)?.dataset.tpl;
+    try {
+      const { workflow } = await api('/api/workflows', { method: 'POST', body: { name: $('#nw-name').value.trim() || $('[data-tpl].on', body)?.dataset.name || 'New workflow', icon: $('#nw-icon').value.trim(), template_id: t } });
+      dlgWf.close(); S.workflows = [...S.workflows.filter((w) => w.id !== workflow.id), workflow];
+      setTimeout(() => switchWorkflow(workflow.id), 150); toast(`${workflow.name} created`);
+    } catch (err) { toast(err.message, true); }
+    return;
+  }
+  const db = e.target.closest('[data-del-bridge]');
+  if (db) { try { await api(`/api/bridges/${db.dataset.delBridge}`, { method: 'DELETE' }); toast('Bridge removed'); } catch (err) { toast(err.message, true); } return; }
+  const wm = e.target.closest('[data-wm]')?.dataset.wm; if (!wm) return;
+  const id = dlgWf.dataset.wf; const w = wfById(id);
+  try {
+    if (wm === 'rename') { await api(`/api/workflows/${id}`, { method: 'PATCH', body: { name: $('#wm-name').value.trim() || w.name, icon: $('#wm-icon').value.trim() || w.icon } }); toast('Saved'); }
+    if (wm === 'bridge') {
+      const target = $('#wm-target').value, dir = $('.seg[data-name="wm-dir"] .on', body).dataset.v;
+      await api('/api/bridges', { method: 'POST', body: dir === 'receive' ? { a: target, b: id, mode: 'one-way' } : { a: id, b: target, mode: dir === 'send' ? 'one-way' : 'two-way' } });
+      toast('Bridge added');
+    }
+    if (wm === 'template') { await api(`/api/workflows/${id}/template`, { method: 'POST', body: { name: $('#wm-tname').value.trim(), description: $('#wm-tdesc').value.trim(), icon: w.icon } }); toast('Template saved'); }
+    if (wm === 'delete') {
+      if (!confirm(`Delete the "${w.name}" workflow? All its agents are retired and their computers deleted.`)) return;
+      await api(`/api/workflows/${id}`, { method: 'DELETE' }); dlgWf.close(); toast('Workflow deleted');
+    }
+  } catch (err) { toast(err.message, true); }
+});
+$('#add-bridge').onclick = () => wfMenu(S.wf);
 
 // ═════════════════════════ boot ═════════════════════════
 setView(isMobile() ? store.get('relay.view', 'chat') : 'chat');

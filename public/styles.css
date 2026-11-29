@@ -10,7 +10,7 @@
   --r-xl:22px; --r-lg:18px; --r:14px; --r-sm:10px; --r-xs:7px;
   --display:'Space Grotesk',system-ui,sans-serif; --body:'Inter',system-ui,sans-serif; --mono:'JetBrains Mono',ui-monospace,monospace;
   --ease:cubic-bezier(.2,.8,.2,1); --spring:cubic-bezier(.2,1.35,.35,1);
-  --top:64px; --tabbar:0px;
+  --top:64px; --tabbar:0px; --wft:52px;
   --safe-b:env(safe-area-inset-bottom,0px); --safe-t:env(safe-area-inset-top,0px);
   color-scheme:dark;
 }
@@ -87,7 +87,7 @@ a{color:var(--cyan)}
 @keyframes rot{to{transform:rotate(360deg)}}
 
 /* ───────────────────────── layout ───────────────────────── */
-.app{position:relative;display:grid;grid-template-columns:minmax(320px,380px) 1fr minmax(330px,390px);gap:12px;height:calc(100dvh - var(--top));padding:12px}
+.app{position:relative;display:grid;grid-template-columns:minmax(320px,380px) 1fr minmax(330px,390px);gap:12px;height:calc(100dvh - var(--top) - var(--wft));padding:0 12px 12px}
 .pane{position:relative;min-height:0;display:flex;flex-direction:column;background:var(--glass);border:1px solid var(--line);border-radius:var(--r-xl);backdrop-filter:blur(20px) saturate(1.15);overflow:hidden;box-shadow:0 1px 0 #ffffff08 inset,0 30px 60px -40px #000}
 .pane.team,.pane.tasks{display:none}
 .tabbar,.sheet-handle,.view-title,#m-working,#m-needs{display:none}
@@ -478,4 +478,56 @@ dialog::backdrop{background:#02030680;backdrop-filter:blur(6px)}
 @media (prefers-reduced-motion:reduce){
   *,*::before,*::after{animation-duration:.001ms!important;animation-iteration-count:1!important;transition-duration:.001ms!important}
   .bg i{animation:none}
+}
+
+/* ───────── workflow tabs ───────── */
+.wftabs{position:relative;z-index:4;height:var(--wft);display:flex;align-items:center;gap:6px;padding:0 12px;overflow-x:auto;scrollbar-width:none}
+.wftabs::-webkit-scrollbar{display:none}
+.wft{position:relative;flex:none;display:flex;align-items:center;gap:8px;height:36px;padding:0 8px 0 12px;border-radius:12px;border:1px solid var(--line);background:#ffffff05;color:var(--muted);font-weight:600;font-size:13px;transition:background .2s,border-color .2s,color .2s}
+.wft:hover{color:var(--text);background:#ffffff0a}
+.wft.on{color:var(--text);background:linear-gradient(180deg,hsl(var(--h) 70% 50% / .16),hsl(var(--h) 70% 40% / .06));border-color:hsl(var(--h) 80% 62% / .5);box-shadow:0 6px 20px -12px hsl(var(--h) 90% 60% / .7)}
+.wft .wi{font-size:15px}
+.wft .wn{max-width:160px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wft .wc{font:700 10.5px var(--mono);color:var(--lime);display:flex;align-items:center;gap:4px}
+.wft .wc .spin{width:9px;height:9px;border-width:1.6px}
+.wft .wd{width:7px;height:7px;border-radius:50%;background:var(--amber);box-shadow:0 0 8px var(--amber);animation:blink 1.4s infinite}
+.wft .wmenu{width:24px;height:24px;border-radius:7px;color:var(--muted);display:grid;place-items:center;font-size:14px}
+.wft .wmenu:hover{background:#ffffff14;color:var(--text)}
+.wft:not(.on) .wmenu{display:none}
+.wft-add{flex:none;height:36px;padding:0 12px;border-radius:12px;border:1px dashed var(--line-3);color:var(--muted);font-weight:600;font-size:13px}
+.wft-add:hover{color:var(--lime);border-color:var(--lime)}
+.wf-switch{display:none;align-items:center;gap:7px;height:36px;padding:0 10px;border-radius:12px;border:1px solid var(--line-2);background:#ffffff06;max-width:52vw}
+.wf-switch b{font:600 15px var(--display);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wf-switch i{font-style:normal;color:var(--muted);font-size:11px}
+/* template gallery & workflow dialogs */
+.tpl-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:10px;margin-top:12px}
+.tpl{position:relative;text-align:left;padding:13px;border-radius:15px;border:1px solid var(--line-2);background:var(--card);transition:border-color .2s,transform .15s}
+.tpl:hover{border-color:var(--line-3)}
+.tpl.on{border-color:var(--lime);box-shadow:0 0 0 3px #c4ff4d22}
+.tpl .ti{font-size:22px}
+.tpl b{display:block;font:600 14.5px var(--display);margin-top:6px}
+.tpl p{font-size:12px;color:var(--muted);margin-top:4px;line-height:1.4}
+.tpl .tm-icons{margin-top:8px;font-size:14px;letter-spacing:2px}
+.tpl .del{position:absolute;top:8px;right:8px;color:var(--dim);font-size:14px;width:24px;height:24px;border-radius:7px}
+.tpl .del:hover{color:var(--rose);background:#ff5c7a14}
+.bridge-row{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:12px;background:var(--card);border:1px solid var(--line);margin-top:8px;font-size:13.5px}
+.bridge-row .dir{font:700 11px var(--mono);color:var(--cyan);flex:none}
+.bridge-row span{flex:1}
+.wf-section{margin-top:18px;padding-top:16px;border-top:1px solid var(--line)}
+.wf-section h3{font:600 14px var(--display);margin-bottom:4px}
+/* bridge nodes in the flow */
+.node.bridge{width:200px}
+.node.bridge .card{background:linear-gradient(var(--card),var(--card)) padding-box,repeating-linear-gradient(90deg,hsl(var(--h) 85% 65% / .7) 0 8px,transparent 8px 14px) border-box;border:1.5px dashed transparent}
+.node.bridge .in{display:flex;align-items:center;gap:10px;padding:11px 12px;background:radial-gradient(120% 120% at 100% 0,hsl(var(--h) 80% 55% / .16),transparent 60%)}
+.node.bridge .bi{width:34px;height:34px;border-radius:11px;display:grid;place-items:center;font-size:17px;color:hsl(var(--h) 90% 72%);background:hsl(var(--h) 80% 55% / .14);flex:none}
+.node.bridge .name{font-size:14px}
+.edge.bridge-edge{stroke-dasharray:6 6;opacity:.75;animation:dash 1.4s linear infinite}
+@keyframes dash{to{stroke-dashoffset:-24}}
+.ap .wfl{font:600 10px var(--mono);color:var(--muted);letter-spacing:.06em;margin-left:6px}
+@media (max-width:760px){
+  :root{--wft:0px}
+  .wftabs{display:none}
+  .wf-switch{display:flex}
+  .view-title,.logo{display:none!important}
+  .tpl-grid{grid-template-columns:1fr 1fr}
 }

@@ -12,3 +12,4 @@ workstation/build.log
 # local secrets / overrides
 .env
 .env.*
+tests/output/

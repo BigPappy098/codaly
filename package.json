@@ -5,7 +5,9 @@
   "type": "module",
   "private": true,
   "scripts": {
-    "start": "node --no-warnings server.js"
+    "start": "node --no-warnings server.js",
+    "test:ui": "node --no-warnings tests/ui-desktop.mjs && node --no-warnings tests/ui-mobile.mjs && node --no-warnings tests/ui-workflows.mjs",
+    "test:agents": "node --no-warnings tests/agents-light-computer.mjs && node --no-warnings tests/agents-workflows.mjs"
   },
   "engines": {
     "node": ">=22.13"

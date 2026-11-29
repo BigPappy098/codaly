@@ -6,6 +6,8 @@
 
 ## Features
 - **Chief of Staff** that builds and manages its own team: standing specialists or one-off agents that retire when done.
+- **Workflows (tabs):** separate teams, each with its own Chief, chat, flow and shared folder. They're isolated by default; add a **bridge** (two-way or one-way) to let one workflow's Chief hand work to another's.
+- **Templates:** save a workflow's team as a template and start new workflows from it. Starter templates included.
 - **Live flow view:** agents as nodes, with tasks and results traveling between them, live screen thumbnails, approvals and questions.
 - **Agent computers:** each agent works either in its own Docker desktop (Debian, Chromium, sudo) or directly on the host machine.
 - **Approvals:** risky actions wait for you (Allow / Always / Deny). Agents can also ask you questions.
@@ -36,20 +38,28 @@ sudo tailscale serve --bg --https=8446 http://127.0.0.1:4777
 Relay only answers to the Tailscale login that owns the machine. Override this with `RELAY_OWNER`.
 
 ## How agents run
-| | ▣ Own computer (default) | ⌂ Host machine |
-|---|---|---|
-| Where | Docker desktop container | Your machine, in `workspaces/<id>/` |
-| Browser | Chromium on its desktop | Headless Chromium |
-| Your files | Only through `/shared` | Yes; edits and commands need approval unless the agent is Trusted |
-| Live view / take control | ✓ | – |
+| | ◫ Light (default) | ▣ Desktop | ⌂ Host machine |
+|---|---|---|---|
+| Where | Own Docker container | Own Docker container | Your machine, in `workspaces/<id>/` |
+| Browser | Headless Chromium | Chromium on a full desktop | Headless Chromium |
+| Memory | ~180 MB | ~700 MB | – |
+| Your files | Only through `/shared` | Only through `/shared` | Yes; edits and commands need approval unless the agent is Trusted |
+| Live view | Browser thumbnails | Full screen, take control | – |
 
-Computers boot on an agent's first browser or desktop action and sleep when idle. `workspaces/_shared` on the host is mounted at `/shared` in every computer.
+Agents (or you) can switch a computer between light and desktop at any time; files and browser logins carry over. Computers boot on an agent's first browser or desktop action and sleep when idle. Each workflow's shared folder (`workspaces/_shared…` on the host) is mounted at `/shared`.
 
 ## Configuration
 Most settings are in the dashboard (⚙). Environment variables: `PORT` (4777), `HOST` (127.0.0.1), `MAX_AGENTS` (30), `CLAUDE_BIN` (claude), `RELAY_OWNER`, `PUBLIC_URL`.
 
 ## Usage and terms
 Relay drives the Claude Code CLI using whatever authentication that CLI has. Use it for **your own** work, with **your own** account. Don't share a Pro/Max login with other people or offer Relay as a service on top of one. Anthropic's docs say products built on Claude Code should use API-key authentication. Before Relay ships publicly, it will support API keys as a first-class option.
+
+## Tests
+```bash
+npm run test:ui       # dashboard on desktop, tablet and phone sizes (no AI usage)
+npm run test:agents   # real agents on Haiku: light computers, workflows, bridges (small usage)
+```
+Both need Relay running. Screenshots land in `tests/output/`.
 
 ## Layout
 ```
@@ -59,4 +69,5 @@ mcp-workstation.js   MCP server giving agents control of their computer (shell, 
 public/              dashboard (vanilla JS, no build step)
 workstation/         Docker image for agent computers
 deploy/              systemd unit template
+tests/               end-to-end tests (Playwright)
 ```
