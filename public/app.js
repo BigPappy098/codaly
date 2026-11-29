@@ -1164,11 +1164,12 @@ function renderWizardInner() {
       <li>Open <a href="https://claude.ai/code/routines" target="_blank" rel="noopener"><b>claude.ai/code/routines ↗</b></a> and choose <b>New routine</b>. Name it <b>Relay cloud worker</b>.</li>
       <li>Paste this as its prompt:<div class="wz-code tall"><code>${esc(c.prompt || '')}</code>${copyBtn(c.prompt || '')}</div></li>
       <li><b>Model:</b> pick <b>Sonnet</b> to start. It's strong and light on usage. Avoid models whose allowance you've used up: the routine has no automatic fallback.</li>
-      <li><b>Trigger:</b> remove the default <b>Schedule</b> (otherwise it runs daily with no job). You'll add the API trigger at the end.</li>
+      <li><b>Trigger:</b> switch it from <b>Schedule</b> to <b>API</b>. A schedule would run daily with no job.</li>
       <li><b>Repository:</b> pick any repo you own. Don't leave it on <b>None</b>: without a repo the routine becomes a plain chat without the tools cloud jobs need. The repo is only a workspace and won't be changed. An empty private repo is ideal.</li>
-      <li><b>Environment → network access: Full</b>, so jobs can browse the web and reach your inbox.</li>
-      <li><b>Connectors: remove them all.</b> Cloud jobs browse the open web, so keeping your email and other accounts out of reach protects you.</li>
-      <li>Save the routine, then open it and choose <b>Add another trigger → API → Generate token</b>. Copy the token right away (it's shown once), and copy the routine's address from your browser.</li>
+      <li><b>Cloud environment:</b> use one with <b>network access: Full</b> (so jobs can browse the web and reach your inbox) and <b>no environment variables or secrets</b>. Cloud jobs can read those, so make a fresh one (e.g. "Relay") rather than reusing one from another project.</li>
+      <li><b>Advanced → Connectors: remove them all</b> (tap ✕ on each). Claude can use connectors without asking, and cloud jobs browse the open web, so keep your email and other accounts out of reach.</li>
+      <li><b>Advanced → Notifications:</b> optional. Relay already tells you when jobs finish, so you can turn this off to avoid double pings.</li>
+      <li><b>Trigger: API</b>, then <b>Create</b>. The token appears once it's saved. Copy it right away (it's shown once), and copy the routine's address from your browser. (If you already saved it, open it and choose <b>Add another trigger → API</b>.)</li>
     </ol>`;
   if (WZ.step === 3) body = `
     <p class="lead">Paste what you copied, and Relay will send a tiny test job to make sure everything connects.</p>

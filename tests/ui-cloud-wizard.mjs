@@ -23,7 +23,7 @@ try {
     await p.screenshot({ path: `${OUT}/wizard-${tag}-1.png` });
     await click('[data-wz="next"]'); await p.waitForTimeout(300);
     const steps = await p.textContent('#dlg-wf-body');
-    check(`${tag}: routine steps include prompt, Full network, no connectors, API token`, /Relay cloud worker/.test(steps) && /Full/.test(steps) && /Connectors: remove them all/.test(steps) && /Generate token/.test(steps) && /Sonnet/.test(steps) && /remove the default/.test(steps) && /Don't leave it on/.test(steps));
+    check(`${tag}: routine steps include prompt, Full network, no connectors, API token`, /Relay cloud worker/.test(steps) && /Full/.test(steps) && /Connectors: remove them all/.test(steps) && /no environment variables or secrets/.test(steps) && /Generate token/.test(steps) && /Sonnet/.test(steps) && /from <b>Schedule<\/b> to|from Schedule to/.test(steps) && /Don't leave it on/.test(steps));
     await p.screenshot({ path: `${OUT}/wizard-${tag}-2.png` });
     await click('[data-wz="next"]'); await p.waitForTimeout(300);
     await p.fill('#wz-routine', 'trig_nope'); await p.fill('#wz-token', 'not-a-token');
