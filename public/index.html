@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#05060a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Relay</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%2305060a'/%3E%3Ccircle cx='16' cy='9' r='4' fill='%23c4ff4d'/%3E%3Ccircle cx='8' cy='23' r='3.4' fill='%238b6bff'/%3E%3Ccircle cx='24' cy='23' r='3.4' fill='%2338e0ff'/%3E%3Cpath d='M16 13 8 20M16 13l8 7' stroke='%23fff' stroke-opacity='.5' stroke-width='1.6'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<div class="bg" aria-hidden="true"><i></i><i></i><i></i></div>
+
+<header class="topbar">
+  <div class="brand">
+    <svg class="logo" viewBox="0 0 40 40" aria-hidden="true">
+      <defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#c4ff4d"/><stop offset="1" stop-color="#38e0ff"/></linearGradient></defs>
+      <path d="M20 11 L10 28 M20 11 L30 28 M10 28 H30" stroke="url(#lg)" stroke-width="2" fill="none" stroke-linecap="round" opacity=".55"/>
+      <circle cx="20" cy="10" r="5" fill="#c4ff4d"/><circle cx="10" cy="29" r="4" fill="#8b6bff"/><circle cx="30" cy="29" r="4" fill="#38e0ff"/>
+    </svg>
+    <div class="brand-text"><b>RELAY</b><small>agent team</small></div>
+    <div class="view-title" id="view-title">Chat</div>
+  </div>
+
+  <div class="hud">
+    <div class="stat" title="Agents on your team right now"><span class="k">Agents</span><span class="v" id="st-agents">0</span></div>
+    <div class="stat" title="Agents busy on a task this moment"><span class="k">Working</span><span class="v live" id="st-working">0</span></div>
+    <div class="stat" title="Tasks waiting to start"><span class="k">Queued</span><span class="v" id="st-queued">0</span></div>
+    <div class="stat warn" title="Approvals and questions waiting for you"><span class="k">Needs you</span><span class="v" id="st-approvals">0</span></div>
+  </div>
+
+  <div class="actions">
+    <div class="gauge" id="g-5h"><svg viewBox="0 0 36 36"><circle class="track" cx="18" cy="18" r="15"/><circle class="fill" cx="18" cy="18" r="15" stroke-dasharray="0 95"/></svg><div><span class="k">5H</span><span class="v">—</span></div></div>
+    <div class="gauge" id="g-7d"><svg viewBox="0 0 36 36"><circle class="track" cx="18" cy="18" r="15"/><circle class="fill" cx="18" cy="18" r="15" stroke-dasharray="0 95"/></svg><div><span class="k">WEEK</span><span class="v">—</span></div></div>
+    <div class="cap" id="cap"><span class="k">CAPACITY</span><b id="cap-v">auto</b><small id="cap-s"></small></div>
+    <button class="chip-btn working-chip" id="m-working" data-zero><span class="spin"></span><b>0</b></button>
+    <button class="chip-btn needs-chip" id="m-needs" data-zero>! <b>0</b></button>
+    <button class="btn pause" id="pause" title="Pause: no new tasks start"><span class="dot"></span><span class="lbl">Running</span></button>
+    <button class="btn icon" id="open-settings" title="Settings" aria-label="Settings"><svg viewBox="0 0 24 24" width="19" height="19"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z"/><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg></button>
+  </div>
+</header>
+
+<main class="app" id="app" data-view="chat">
+  <!-- CHAT -->
+  <section class="pane chat" id="pane-chat">
+    <div class="chat-head">
+      <div class="who" id="chat-who"></div>
+      <button class="icon-btn" id="chat-info" title="Agent details" aria-label="Agent details">ⓘ</button>
+    </div>
+    <div class="strip" id="strip" aria-label="Switch agent"></div>
+    <div class="feed" id="feed"></div>
+    <form class="composer" id="composer">
+      <div class="suggest" id="suggest"></div>
+      <div class="box">
+        <textarea id="msg" rows="1" enterkeyhint="send" placeholder="Tell the Chief what you need…"></textarea>
+        <button class="send" type="submit" aria-label="Send"><svg viewBox="0 0 24 24"><path d="M5 12h13M13 6l6 6-6 6" stroke="currentColor" stroke-width="2.4" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+      </div>
+    </form>
+  </section>
+
+  <!-- FLOW -->
+  <section class="pane flow" id="pane-flow">
+    <div class="viewport" id="viewport">
+      <div class="world" id="world">
+        <svg class="edges" id="edges"><defs id="edge-defs">
+          <filter id="glow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="3.5" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+        </defs><g id="edge-layer"></g><g id="pulse-layer"></g></svg>
+        <div id="fx"></div>
+        <div id="nodes"></div>
+      </div>
+    </div>
+    <div class="flow-tools">
+      <button class="btn primary" id="new-agent"><span class="plus">＋</span><span class="lbl">New agent</span></button>
+      <button class="tool" id="fit" title="Fit to screen" aria-label="Fit to screen">⤢</button>
+      <button class="tool" id="relayout" title="Tidy layout" aria-label="Tidy layout">⌗</button>
+      <button class="tool" id="show-retired" title="Show retired agents" aria-label="Show retired agents" aria-pressed="false">◌</button>
+    </div>
+    <div class="legend">
+      <span><i class="lg working"></i>working</span><span><i class="lg waiting"></i>needs you</span><span><i class="lg idle"></i>idle</span>
+      <span><i class="lg pulse-d"></i>task</span><span><i class="lg pulse-r"></i>result</span>
+    </div>
+  </section>
+
+  <!-- TEAM (mobile) -->
+  <section class="pane team" id="pane-team">
+    <div class="pane-head"><h2>Team</h2><button class="btn primary sm" id="new-agent-2">＋ New</button></div>
+    <div class="team-list" id="team-list"></div>
+  </section>
+
+  <!-- TASKS (mobile) -->
+  <section class="pane tasks" id="pane-tasks">
+    <div class="pane-head"><h2>Tasks</h2></div>
+    <div class="filters" data-for="m"><button data-f="active" class="on">Active</button><button data-f="done">Done</button><button data-f="all">All</button></div>
+    <div class="task-list" id="task-list-m"></div>
+  </section>
+
+  <!-- AGENT PANEL: right column on desktop, bottom sheet on mobile -->
+  <aside class="pane agent" id="agent-panel" aria-label="Agent details">
+    <div class="sheet-handle" id="sheet-handle"><i></i></div>
+    <div class="agent-head" id="agent-head"></div>
+    <div class="tabs" id="agent-tabs">
+      <button data-tab="overview" class="on">Overview</button>
+      <button data-tab="computer">Computer</button>
+      <button data-tab="tasks">Tasks <span class="count" id="task-count"></span></button>
+    </div>
+    <div class="tab-body" id="tab-overview"></div>
+    <div class="tab-body" id="tab-computer" hidden></div>
+    <div class="tab-body" id="tab-tasks" hidden>
+      <div class="filters" data-for="d"><button data-f="active" class="on">Active</button><button data-f="done">Done</button><button data-f="all">All</button><label class="mine"><input type="checkbox" id="tasks-mine"> This agent</label></div>
+      <div class="task-list" id="task-list-d"></div>
+    </div>
+  </aside>
+</main>
+
+<nav class="tabbar" id="tabbar">
+  <button data-view="chat" class="on"><svg viewBox="0 0 24 24"><path d="M4 5h16v11H8l-4 4z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg><span>Chat</span></button>
+  <button data-view="flow"><svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="5" cy="19" r="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="19" cy="19" r="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M11 7.5 6 16.5M13 7.5l5 9" stroke="currentColor" stroke-width="1.8"/></svg><span>Flow</span></button>
+  <button data-view="team"><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M3 19c.6-3.3 3-5 6-5s5.4 1.7 6 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="17" cy="9" r="2.4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M16.5 14c2.4.1 4 1.6 4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><span>Team</span></button>
+  <button data-view="tasks"><svg viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="m3.5 6 1.2 1.2L7 5M3.5 12l1.2 1.2L7 11M3.5 18l1.2 1.2L7 17" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Tasks</span><i class="badge-dot" id="tab-badge" hidden></i></button>
+</nav>
+
+<div class="approvals" id="approvals"></div>
+<div class="scrim" id="scrim"></div>
+
+<aside class="drawer" id="settings" aria-label="Settings"><div class="drawer-body" id="settings-body"></div></aside>
+
+<dialog id="dlg-new">
+  <form method="dialog" class="dlg" id="form-new">
+    <div class="dlg-head"><div><h2>New agent</h2><p>A standing specialist keeps its memory. A one-off agent retires when its job is done.</p></div><button class="icon-btn" value="cancel" formnovalidate aria-label="Close">✕</button></div>
+    <div class="row2 icon-row">
+      <label class="f icon-f"><span>Icon</span><input name="icon" maxlength="4" value="✦"></label>
+      <label class="f"><span>Name</span><input name="name" required maxlength="40" placeholder="Researcher" autocomplete="off"></label>
+    </div>
+    <label class="f"><span>Role</span><input name="role" required maxlength="200" placeholder="Digs up facts, compares options, cites sources" autocomplete="off"></label>
+    <label class="f"><span>Instructions <em>optional</em></span><textarea name="instructions" rows="3" placeholder="How it should work, tone, boundaries…"></textarea></label>
+    <label class="f"><span>Kind</span><div class="seg" data-name="kind"><button type="button" data-v="standing" class="on">Standing</button><button type="button" data-v="oneoff">One-off</button></div></label>
+    <label class="f"><span>Model</span><div class="seg" data-name="model"><button type="button" data-v="haiku">Haiku</button><button type="button" data-v="sonnet" class="on">Sonnet</button><button type="button" data-v="opus">Opus</button><button type="button" data-v="fable">Fable</button></div></label>
+    <label class="f"><span>Computer</span><div class="seg" data-name="workstation"><button type="button" data-v="isolated" class="on">▣ Own computer</button><button type="button" data-v="host">⌂ This machine</button></div></label>
+    <div class="row2">
+      <label class="f"><span>Reports to</span><select name="parent_id" id="new-parent"></select></label>
+      <label class="f"><span>Autonomy</span><div class="seg" data-name="autonomy"><button type="button" data-v="ask" class="on">Ask first</button><button type="button" data-v="trusted">Trusted</button></div></label>
+    </div>
+    <label class="f"><span>First task <em>optional, starts right away</em></span><textarea name="task" rows="2" placeholder="e.g. Find the 3 best-rated standing desks under $500"></textarea></label>
+    <div class="dlg-foot"><button class="btn ghost-btn" value="cancel" formnovalidate>Cancel</button><button class="btn primary" value="ok">Create agent</button></div>
+  </form>
+</dialog>
+
+<div class="menu" id="model-menu" hidden></div>
+<div class="toast" id="toast"></div>
+<script src="/app.js" type="module"></script>
+</body>
+</html>

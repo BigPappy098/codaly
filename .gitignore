@@ -1,0 +1,14 @@
+# dependencies
+node_modules/
+
+# runtime state (agents, chats, tasks, computers' shared files)
+data/
+workspaces/
+
+# logs
+*.log
+workstation/build.log
+
+# local secrets / overrides
+.env
+.env.*

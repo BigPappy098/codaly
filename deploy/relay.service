@@ -1,0 +1,20 @@
+# systemd user service for Relay.
+# Install:  cp deploy/relay.service ~/.config/systemd/user/ && edit the paths below
+#           systemctl --user daemon-reload && systemctl --user enable --now relay
+#           sudo loginctl enable-linger $USER   # keep running when logged out
+[Unit]
+Description=Relay agent team
+After=network-online.target docker.service
+
+[Service]
+WorkingDirectory=%h/relay
+# PATH must include the `claude` CLI and Node 22.13+
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/env node --no-warnings server.js
+Restart=on-failure
+RestartSec=5
+KillMode=mixed
+TimeoutStopSec=15
+
+[Install]
+WantedBy=default.target

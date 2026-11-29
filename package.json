@@ -1,0 +1,16 @@
+{
+  "name": "relay",
+  "version": "0.1.0",
+  "description": "Personal agent team dashboard powered by your local Claude Code (Max plan). Personal use only.",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "start": "node --no-warnings server.js"
+  },
+  "engines": {
+    "node": ">=22.13"
+  },
+  "dependencies": {
+    "@playwright/mcp": "0.0.84"
+  }
+}

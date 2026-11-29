@@ -1,0 +1,850 @@
+// Relay: personal agent-team orchestrator.
+// Every agent is a real, local Claude Code process (`claude -p`) running on your own plan.
+// Agents work either on their own isolated computer (Docker desktop + browser) or directly on this machine.
+// Personal use only: binds to localhost; remote access goes through Tailscale with an owner check.
+import http from 'node:http';
+import net from 'node:net';
+import os from 'node:os';
+import { spawn, execFile } from 'node:child_process';
+import { DatabaseSync } from 'node:sqlite';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import readline from 'node:readline';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.dirname(fileURLToPath(import.meta.url));
+const PORT = Number(process.env.PORT) || 4777;
+const HOST = process.env.HOST || '127.0.0.1';
+const CLAUDE = process.env.CLAUDE_BIN || 'claude';
+const MAX_AGENTS = Number(process.env.MAX_AGENTS) || 30;
+const AGENT_MB = 450, COMPUTER_MB = 1000; // rough memory cost of one agent process / one awake computer
+const WS_IMAGE = process.env.WS_IMAGE || 'relay-workstation:1';
+const MAX_DEPTH = 6;
+const DATA = path.join(ROOT, 'data');
+const WORKSPACES = path.join(ROOT, 'workspaces');
+const SHARED = path.join(WORKSPACES, '_shared');
+const PW_MCP = path.join(ROOT, 'node_modules', '@playwright', 'mcp', 'cli.js');
+const TOKEN = crypto.randomBytes(24).toString('hex');
+for (const d of [DATA, WORKSPACES, SHARED]) fs.mkdirSync(d, { recursive: true });
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const run = (cmd, args, { timeout = 120000, encoding = 'utf8' } = {}) => new Promise((resolve) =>
+  execFile(cmd, args, { maxBuffer: 64e6, timeout, encoding }, (err, stdout, stderr) => resolve({ code: err ? (typeof err.code === 'number' ? err.code : 1) : 0, stdout, stderr: String(stderr || err?.message || '') })));
+
+// Browser for agents working on this machine: newest Playwright Chromium in the cache, headless.
+const HOST_CHROME = (() => {
+  try {
+    const base = path.join(os.homedir(), '.cache', 'ms-playwright');
+    const dir = fs.readdirSync(base).filter((d) => /^chromium-\d+$/.test(d)).sort((a, b) => b.split('-')[1] - a.split('-')[1])[0];
+    const p = dir && path.join(base, dir, 'chrome-linux64', 'chrome');
+    return p && fs.existsSync(p) ? p : null;
+  } catch { return null; }
+})();
+
+// Only the machine owner's Tailscale login may use Relay remotely.
+let OWNER = process.env.RELAY_OWNER || null, REMOTE_URL = process.env.PUBLIC_URL || null;
+{
+  const r = await run('tailscale', ['status', '--json'], { timeout: 8000 });
+  try {
+    const j = JSON.parse(r.stdout);
+    OWNER ||= j.User?.[j.Self?.UserID]?.LoginName || null;
+    const dns = (j.Self?.DNSName || '').replace(/\.$/, '');
+    REMOTE_URL ||= dns ? `https://${dns}:8446` : null;
+  } catch {}
+}
+
+// ───────────────────────── storage ─────────────────────────
+const db = new DatabaseSync(path.join(DATA, 'relay.db'));
+db.exec(`
+PRAGMA journal_mode=WAL;
+CREATE TABLE IF NOT EXISTS agents(
+  id TEXT PRIMARY KEY, name TEXT, icon TEXT, hue INTEGER, role TEXT, instructions TEXT,
+  model TEXT, parent_id TEXT, created_by TEXT, kind TEXT, autonomy TEXT, status TEXT,
+  session_id TEXT, allowed_tools TEXT DEFAULT '[]', activity TEXT DEFAULT '',
+  archived INTEGER DEFAULT 0, created_at INTEGER);
+CREATE TABLE IF NOT EXISTS tasks(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, agent_id TEXT, from_id TEXT, type TEXT, title TEXT,
+  body TEXT, status TEXT, result TEXT, parent_task INTEGER, depth INTEGER DEFAULT 0,
+  created_at INTEGER, updated_at INTEGER);
+CREATE TABLE IF NOT EXISTS events(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, agent_id TEXT, kind TEXT, data TEXT, ts INTEGER);
+CREATE INDEX IF NOT EXISTS ev_agent ON events(agent_id, id);
+CREATE TABLE IF NOT EXISTS approvals(
+  id TEXT PRIMARY KEY, agent_id TEXT, kind TEXT, tool TEXT, input TEXT, status TEXT,
+  answer TEXT, ts INTEGER);
+CREATE TABLE IF NOT EXISTS schedules(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, agent_id TEXT, task TEXT, every_min INTEGER, daily_at TEXT,
+  once_at INTEGER, next_run INTEGER, last_run INTEGER, enabled INTEGER DEFAULT 1, created_by TEXT, created_at INTEGER);
+CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT);
+`);
+try { db.exec(`ALTER TABLE agents ADD COLUMN workstation TEXT DEFAULT 'isolated'`); } catch {}
+if (!db.prepare("SELECT v FROM kv WHERE k='mig_chief_host'").get()) { db.prepare("UPDATE agents SET workstation='host' WHERE id='chief'").run(); db.prepare("INSERT INTO kv(k,v) VALUES('mig_chief_host','1')").run(); }
+
+const q = (sql) => db.prepare(sql);
+const now = () => Date.now();
+const kvGet = (k, d) => { const r = q('SELECT v FROM kv WHERE k=?').get(k); return r ? JSON.parse(r.v) : d; };
+const kvSet = (k, v) => q('INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v').run(k, JSON.stringify(v));
+
+// Everything adjustable from the dashboard's Settings panel.
+const DEFAULT_SETTINGS = {
+  paused: false,
+  defaultModel: 'sonnet', defaultComputer: 'isolated',
+  fableFallback: 'opus', // used while Fable allowance is used up
+  reserveMB: 700,        // memory always kept free for you
+  maxParallel: 12,       // ceiling on agents running at once (memory decides below this)
+  maxComputers: 8,       // ceiling on computers awake at once
+  computerMemMB: 1200,   // memory cap per computer
+  idleMinutes: 10,       // sleep a computer after this long idle
+  throttle5h: 90,        // % of 5-hour usage where Relay drops to one agent at a time
+  throttleWeek: 97,      // same for the weekly limit
+};
+const SETTING_RANGES = { reserveMB: [300, 8000], maxParallel: [1, 20], maxComputers: [1, 12], computerMemMB: [512, 8192], idleMinutes: [1, 240], throttle5h: [10, 100], throttleWeek: [10, 100] };
+let settings = { ...DEFAULT_SETTINGS, ...kvGet('settings', {}) };
+// "fable" means: Fable while you have Fable allowance, otherwise settings.fableFallback until it resets.
+const MODELS = ['haiku', 'sonnet', 'opus', 'fable'];
+let fableUntil = kvGet('fableUntil', 0);
+const fableAvailable = () => now() >= fableUntil;
+const effectiveModel = (m) => (m === 'fable' && !fableAvailable() ? settings.fableFallback : m);
+function parseReset(text) {
+  const M = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
+  const m = text.match(/resets\s+(?:([A-Za-z]{3})[a-z]*\s+(\d{1,2}),?\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)/i);
+  if (!m) return now() + 3600e3;
+  const d = new Date(); let h = Number(m[3]) % 12 + (m[5].toLowerCase() === 'pm' ? 12 : 0);
+  if (m[1] && M[m[1].toLowerCase()] !== undefined) { d.setMonth(M[m[1].toLowerCase()], Number(m[2])); }
+  d.setHours(h, Number(m[4] || 0), 0, 0);
+  if (d.getTime() <= now()) m[1] ? d.setFullYear(d.getFullYear() + 1) : d.setDate(d.getDate() + 1);
+  return d.getTime();
+}
+const retried = new Set();
+delete settings.maxConcurrent;
+let rateLimit = kvGet('ratelimit', null);
+
+const getAgent = (id) => q('SELECT * FROM agents WHERE id=?').get(id);
+const listAgents = (all = false) => q(`SELECT * FROM agents ${all ? '' : 'WHERE archived=0'} ORDER BY created_at`).all();
+const getTask = (id) => q('SELECT * FROM tasks WHERE id=?').get(id);
+
+q(`UPDATE tasks SET status='queued' WHERE status='running'`).run();
+q(`UPDATE agents SET status='idle', activity='' WHERE status IN ('working','waiting')`).run();
+q(`UPDATE approvals SET status='expired' WHERE status='pending'`).run();
+
+// ───────────────────────── live stream (SSE) ─────────────────────────
+const running = new Map();   // agentId -> { proc, taskId }
+const wsInfo = new Map();    // agentId -> { vnc, cdp, lastUsed }  (awake computers)
+const wsState = new Map();   // agentId -> 'booting' | 'running' | 'sleeping'
+const clients = new Set();
+function broadcast(type, data) {
+  const line = `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
+  for (const res of clients) res.write(line);
+}
+function emit(agentId, kind, data) {
+  const ts = now();
+  const { lastInsertRowid } = q('INSERT INTO events(agent_id,kind,data,ts) VALUES(?,?,?,?)').run(agentId, kind, JSON.stringify(data), ts);
+  broadcast('event', { id: Number(lastInsertRowid), agent_id: agentId, kind, data, ts });
+}
+const modelStatus = () => ({ fableAvailable: fableAvailable(), fableUntil, fallback: settings.fableFallback });
+const publicAgent = (a) => ({ ...a, effective_model: effectiveModel(a.model), allowed_tools: JSON.parse(a.allowed_tools || '[]'), running: running.has(a.id),
+  ws_status: a.workstation === 'isolated' ? (wsState.get(a.id) || 'none') : 'host' });
+function pushAgent(id) { const a = getAgent(id); if (a) broadcast('agent', publicAgent(a)); }
+function pushTask(id) { const t = getTask(id); if (t) broadcast('task', t); }
+
+// ───────────────────────── workstations (isolated computers) ─────────────────────────
+const cname = (id) => `relay-ws-${id}`;
+const setWs = (id, st) => { if (st) wsState.set(id, st); else wsState.delete(id); pushAgent(id); };
+async function wsPorts(id) {
+  const r = await run('docker', ['port', cname(id)]);
+  const m = {}; for (const l of r.stdout.split('\n')) { const x = l.match(/^(\d+)\/tcp -> [\d.]+:(\d+)/); if (x) m[x[1]] = Number(x[2]); }
+  return { vnc: m['6080'], cdp: m['9223'] };
+}
+const booting = new Map();
+function ensureWorkstation(id) {
+  if (wsInfo.has(id)) { wsInfo.get(id).lastUsed = now(); return Promise.resolve(wsInfo.get(id)); }
+  if (booting.has(id)) return booting.get(id);
+  const p = (async () => {
+    setWs(id, 'booting');
+    const ins = await run('docker', ['inspect', '-f', '{{.State.Running}}', cname(id)]);
+    if (ins.code !== 0) {
+      const r = await run('docker', ['run', '-d', '--name', cname(id), '--hostname', id.slice(0, 40), '--label', 'relay=1',
+        '--memory', `${settings.computerMemMB}m`, '--shm-size', '256m', '--restart', 'no',
+        '-e', `TZ=${Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'}`,
+        '-v', `${cname(id)}:/home/agent`, '-v', `${SHARED}:/shared`,
+        '-p', '127.0.0.1::6080', '-p', '127.0.0.1::9223', WS_IMAGE]);
+      if (r.code) throw new Error(`Could not create computer: ${r.stderr.trim().slice(0, 300)}`);
+    } else if (ins.stdout.trim() !== 'true') {
+      const r = await run('docker', ['start', cname(id)]);
+      if (r.code) throw new Error(`Could not wake computer: ${r.stderr.trim().slice(0, 300)}`);
+    }
+    const ports = await wsPorts(id);
+    let ok = false;
+    for (let i = 0; i < 80 && !ok; i++) { try { ok = (await fetch(`http://127.0.0.1:${ports.cdp}/json/version`)).ok; } catch {} if (!ok) await sleep(400); }
+    if (!ok) throw new Error('Computer started but its browser did not come up.');
+    const info = { ...ports, lastUsed: now() };
+    wsInfo.set(id, info); setWs(id, 'running');
+    return info;
+  })().catch((e) => { setWs(id, 'sleeping'); throw e; }).finally(() => booting.delete(id));
+  booting.set(id, p);
+  return p;
+}
+// ── automatic capacity: start work only while this machine has memory to spare ──
+function memAvailMB() {
+  try { const m = fs.readFileSync('/proc/meminfo', 'utf8').match(/MemAvailable:\s+(\d+)/); return m ? Number(m[1]) / 1024 : 4096; } catch { return 4096; }
+}
+const recentStarts = [], recentBoots = []; // memory not yet visible right after a start
+const recent = (arr, ms) => { while (arr.length && now() - arr[0] > ms) arr.shift(); return arr.length; };
+function spareMB() { return memAvailMB() - settings.reserveMB - recent(recentStarts, 15000) * AGENT_MB - recent(recentBoots, 30000) * COMPUTER_MB; }
+function usageThrottled() {
+  const w = rateLimit?.unifiedWindows || {};
+  return (w.five_hour?.utilization ?? 0) * 100 >= settings.throttle5h || (w.seven_day?.utilization ?? 0) * 100 >= settings.throttleWeek;
+}
+function canStartAgent() {
+  if (running.size === 0) return { ok: true };
+  if (running.size >= settings.maxParallel) return { ok: false, why: 'max agents at once reached' };
+  if (usageThrottled()) return { ok: false, why: 'plan usage is high: one at a time' };
+  if (spareMB() < AGENT_MB) return { ok: false, why: 'low memory' };
+  return { ok: true };
+}
+function canBootComputer() {
+  if (wsInfo.size + booting.size === 0) return true;
+  return wsInfo.size + booting.size < settings.maxComputers && spareMB() >= COMPUTER_MB;
+}
+let capacityWhy = '';
+function capacity() {
+  const free = Math.round(memAvailMB()), spare = spareMB();
+  return { running: running.size, computers: wsInfo.size + booting.size, freeMB: free,
+    room: Math.max(0, Math.min(settings.maxParallel - running.size, Math.floor(spare / AGENT_MB))),
+    throttled: usageThrottled(), waiting: capacityWhy };
+}
+let lastFable = fableAvailable();
+setInterval(() => { pump(); broadcast('capacity', capacity());
+  if (fableAvailable() !== lastFable) { lastFable = fableAvailable(); broadcast('models', modelStatus()); for (const x of listAgents()) if (x.model === 'fable') pushAgent(x.id); }
+}, 5000);
+
+// Called the first time an agent actually touches its computer (browser or desktop tool).
+async function acquireWorkstation(id) {
+  for (let i = 0; !wsInfo.has(id) && !booting.has(id) && !canBootComputer(); i++) {
+    if (!freeAWorkstation() && i === 0) setStatus(id, 'working', 'Waiting for memory to boot its computer');
+    if (i > 400) throw new Error('No computer became free in time.');
+    await sleep(3000);
+  }
+  if (!wsInfo.has(id)) { setStatus(id, 'working', 'Booting its computer…'); if (!booting.has(id)) recentBoots.push(now()); }
+  const info = await ensureWorkstation(id);
+  if (running.has(id)) setStatus(id, 'working', 'Computer ready');
+  return info;
+}
+async function sleepWorkstation(id) {
+  wsInfo.delete(id); screenCache.delete(id);
+  await run('docker', ['stop', '-t', '5', cname(id)]);
+  setWs(id, 'sleeping');
+}
+async function destroyWorkstation(id) {
+  wsInfo.delete(id); screenCache.delete(id);
+  await run('docker', ['rm', '-f', cname(id)]);
+  await run('docker', ['volume', 'rm', cname(id)]);
+  setWs(id, null);
+}
+async function syncWorkstations() {
+  const r = await run('docker', ['ps', '-a', '--filter', 'label=relay=1', '--format', '{{.Names}} {{.State}}']);
+  for (const line of r.stdout.trim().split('\n').filter(Boolean)) {
+    const [name, state] = line.split(' '); const id = name.replace(/^relay-ws-/, '');
+    if (!getAgent(id)) continue;
+    if (state === 'running') { wsInfo.set(id, { ...(await wsPorts(id)), lastUsed: now() }); wsState.set(id, 'running'); }
+    else wsState.set(id, 'sleeping');
+  }
+}
+const awakeCount = () => wsInfo.size + booting.size;
+function freeAWorkstation() {
+  const idle = [...wsInfo.entries()].filter(([id]) => !running.has(id)).sort((a, b) => a[1].lastUsed - b[1].lastUsed)[0];
+  if (idle) { sleepWorkstation(idle[0]).then(pump); return true; }
+  return false;
+}
+setInterval(() => {
+  for (const [id, info] of wsInfo) if (!running.has(id) && now() - info.lastUsed > settings.idleMinutes * 60e3) sleepWorkstation(id);
+}, 60e3);
+
+const screenCache = new Map();
+async function screenshot(id, width = 560) {
+  const c = screenCache.get(id);
+  if (c && now() - c.at < 2500 && c.width === width) return c.buf;
+  const r = await run('docker', ['exec', '-u', 'agent', '-e', 'DISPLAY=:1', cname(id), 'import', '-window', 'root', '-resize', `${width}x`, '-quality', '60', 'jpg:-'], { encoding: 'buffer', timeout: 15000 });
+  if (r.code || !r.stdout?.length) return null;
+  screenCache.set(id, { at: now(), buf: r.stdout, width });
+  return r.stdout;
+}
+
+// ───────────────────────── agents ─────────────────────────
+const HUES = [195, 265, 330, 150, 25, 55, 290, 175, 0, 230, 110, 310];
+function createAgent({ name, role, instructions = '', icon, model, kind = 'standing', autonomy = 'ask', workstation = settings.defaultComputer, parent_id = 'chief', created_by = 'user', id }) {
+  if (q('SELECT COUNT(*) n FROM agents WHERE archived=0').get().n >= MAX_AGENTS) throw new Error(`Team is at the ${MAX_AGENTS}-agent cap. Retire someone first.`);
+  if (!name || !role) throw new Error('name and role are required');
+  id = id || `${String(name).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 20) || 'agent'}-${crypto.randomBytes(2).toString('hex')}`;
+  const n = q('SELECT COUNT(*) n FROM agents').get().n;
+  q(`INSERT INTO agents(id,name,icon,hue,role,instructions,model,parent_id,created_by,kind,autonomy,status,created_at,workstation)
+     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+    id, String(name).slice(0, 40), icon || '✦', HUES[n % HUES.length], String(role).slice(0, 200), instructions || '',
+    MODELS.includes(model) ? model : settings.defaultModel, parent_id, created_by,
+    kind === 'oneoff' ? 'oneoff' : kind === 'chief' ? 'chief' : 'standing', autonomy === 'trusted' ? 'trusted' : 'ask', 'idle', now(),
+    workstation === 'host' ? 'host' : 'isolated');
+  fs.mkdirSync(path.join(WORKSPACES, id), { recursive: true });
+  const a = getAgent(id);
+  broadcast('agent', publicAgent(a));
+  if (created_by !== 'system') emit(parent_id || id, 'spawn', { child: id, name: a.name, by: created_by, workstation: a.workstation });
+  return a;
+}
+
+if (!getAgent('chief')) {
+  createAgent({ id: 'chief', name: 'Chief of Staff', icon: '♛', kind: 'chief', parent_id: null, created_by: 'system', model: 'sonnet', workstation: 'host',
+    role: 'Runs your team: plans, builds agents, delegates, reports back.' });
+}
+
+function retireAgent(id) {
+  if (id === 'chief') throw new Error('The Chief cannot be retired.');
+  const a = getAgent(id);
+  if (!a) throw new Error('No such agent');
+  stopAgent(id);
+  q(`UPDATE tasks SET status='cancelled', updated_at=? WHERE agent_id=? AND status='queued'`).run(now(), id);
+  q(`UPDATE schedules SET enabled=0 WHERE agent_id=?`).run(id);
+  q('UPDATE agents SET parent_id=? WHERE parent_id=?').run(a.parent_id || 'chief', id);
+  q(`UPDATE agents SET archived=1, status='retired' WHERE id=?`).run(id);
+  for (const c of q('SELECT id FROM agents WHERE parent_id=?').all(a.parent_id || 'chief')) pushAgent(c.id);
+  if (a.workstation === 'isolated') destroyWorkstation(id);
+  pushAgent(id); broadcast('schedules', listSchedules());
+}
+
+function systemPrompt(a) {
+  const team = listAgents().map((x) => `  - ${x.id}: ${x.icon} ${x.name} [${x.workstation}] — ${x.role}${x.id === a.id ? ' (you)' : ''}`).join('\n');
+  const manager = a.parent_id ? getAgent(a.parent_id) : null;
+  const computer = a.workstation === 'isolated' ? `
+YOUR COMPUTER: you have your own isolated Linux computer (Debian desktop 1440x900, Chromium, Python, Node, git, ffmpeg; user "agent" with passwordless sudo, apt works). The user can watch its screen live.
+- Websites: use the mcp__browser__* tools (browser_navigate, browser_snapshot, browser_click, browser_type, browser_fill_form, browser_take_screenshot, browser_tabs…). They drive the Chromium on your computer, and logins persist there.
+- Anything else: mcp__workstation__shell / read_file / write_file, and for GUI apps mcp__workstation__screenshot + click / type / key / scroll / launch.
+- Your home (/home/agent) persists between tasks. /shared is a folder shared with the whole team and the user (on the user's machine it is ${SHARED}).
+- You cannot access the user's own machine or files except through /shared. Your built-in file and shell tools are disabled. Use the workstation tools.
+- The computer sleeps when you're idle and wakes on your next task. Running programs stop then, but files remain.` : `
+YOUR COMPUTER: you work directly on the user's real machine (Linux), in your workspace directory. Treat it with care: it holds the user's real files and services.
+- Use your normal tools (Read, Edit, Bash…). Risky ones may need the user's approval.
+- Websites: use the mcp__browser__* tools (a headless Chromium with its own profile).
+- Team shared folder: ${SHARED}.`;
+  const common = `
+You are part of "Relay", a personal team of AI agents working for one human (the user). Each agent is its own Claude Code session. The user watches everything live on a dashboard.
+${computer}
+
+TEAM TOOLS (mcp__team__*): list_agents, create_agent, delegate_task, ask_user, retire_agent, schedule_task, list_schedules, cancel_schedule.
+- delegate_task is asynchronous. The result arrives later as a new message starting with "[Result from ...]". After delegating, end your turn instead of waiting.
+- Other agents cannot see your conversation, so write self-contained task instructions. Put files to hand over in the shared folder.
+- ALWAYS use ask_user before spending money, buying, paying, sending messages or emails as the user, posting publicly, deleting important data, or entering passwords or payment details. If a site needs the user to log in, ask_user and tell them to log in by taking control of your screen in the dashboard.
+- If an action is denied, adapt instead of retrying the same thing.
+- Your final message in a turn is your answer to whoever gave you the task. Make it clear and complete, without filler.
+
+Current team:
+${team}`;
+  if (a.kind === 'chief') {
+    return `${common}
+
+You are the CHIEF OF STAFF. The user talks to you directly. Your job:
+1. Understand what the user wants. Handle quick things yourself.
+2. For bigger or parallel work, build the team you need: create specialist agents with create_agent (reuse existing ones first), then delegate_task to them. Run independent work in parallel: create all the agents you need, then issue every independent delegate_task call together in ONE message (parallel tool calls), not one per turn, so they all start at the same moment.
+   Pick each agent's computer: workstation "isolated" (default: its own sandboxed desktop + browser; best for web work, research, trying software, anything risky) or "host" (the user's real machine; only when the job needs the user's local files, apps or services).
+   Agents and computers share this machine's memory. Relay runs as many as fit and queues the rest, so a few capable agents beat many.
+3. For recurring work ("every morning…", "check weekly…"), use schedule_task.
+4. When results come back, check them, combine them, and give the user a crisp report.
+5. Keep the team lean: use kind "oneoff" for single jobs, and retire agents that are no longer useful. Prefer model "sonnet"; use "haiku" for simple jobs, "opus" for hard reasoning, and "fable" (the most capable; automatically falls back when its allowance is used up) for the hardest work. All agents share the user's usage limits.
+${a.instructions ? `\nStanding instructions from the user:\n${a.instructions}` : ''}`;
+  }
+  return `${common}
+
+You are "${a.name}" ${a.icon}. Your role: ${a.role}
+You report to: ${manager ? `${manager.name} (${manager.id})` : 'the user'}.
+${a.kind === 'oneoff' ? 'You are a one-off agent: finish your task thoroughly, then you will be retired.' : 'You are a standing specialist: you keep your memory between tasks.'}
+You may create helper agents or delegate to teammates when that clearly helps, but don't over-delegate.
+${a.instructions ? `\nStanding instructions:\n${a.instructions}` : ''}`;
+}
+
+// ───────────────────────── schedules ─────────────────────────
+function nextRun(s, from = now()) {
+  if (s.every_min) return from + Math.max(5, s.every_min) * 60e3;
+  if (s.daily_at) {
+    const [h, m] = s.daily_at.split(':').map(Number); const d = new Date(from); d.setHours(h, m, 0, 0);
+    if (d.getTime() <= from) d.setDate(d.getDate() + 1);
+    return d.getTime();
+  }
+  return s.once_at;
+}
+const schedLabel = (s) => (s.every_min ? `every ${s.every_min} min` : s.daily_at ? `daily at ${s.daily_at}` : `once at ${new Date(s.once_at).toLocaleString()}`);
+const listSchedules = () => q('SELECT * FROM schedules WHERE enabled=1 ORDER BY next_run').all().map((s) => ({ ...s, label: schedLabel(s) }));
+function createSchedule({ agent_id, task, every_minutes, daily_at, once_at, created_by }) {
+  const a = getAgent(agent_id); if (!a || a.archived) throw new Error('No such agent');
+  if (!task) throw new Error('task is required');
+  const s = { every_min: every_minutes ? Math.max(5, Math.round(every_minutes)) : null,
+    daily_at: !every_minutes && daily_at && /^\d{1,2}:\d{2}$/.test(daily_at) ? daily_at.padStart(5, '0') : null,
+    once_at: !every_minutes && !daily_at && once_at ? Date.parse(once_at) : null };
+  if (!s.every_min && !s.daily_at && !(s.once_at > 0)) throw new Error('Give every_minutes, daily_at "HH:MM", or a valid once_at date.');
+  const next = nextRun(s);
+  const { lastInsertRowid } = q(`INSERT INTO schedules(agent_id,task,every_min,daily_at,once_at,next_run,created_by,created_at) VALUES(?,?,?,?,?,?,?,?)`)
+    .run(agent_id, task, s.every_min, s.daily_at, s.once_at, next, created_by, now());
+  broadcast('schedules', listSchedules());
+  return listSchedules().find((x) => x.id === Number(lastInsertRowid));
+}
+setInterval(() => {
+  for (const s of q('SELECT * FROM schedules WHERE enabled=1 AND next_run<=?').all(now())) {
+    const a = getAgent(s.agent_id);
+    if (!a || a.archived) { q('UPDATE schedules SET enabled=0 WHERE id=?').run(s.id); continue; }
+    try { enqueue({ agent_id: s.agent_id, from_id: 'scheduler', title: `⏰ ${s.task}`, body: `[Scheduled task #${s.id}, ${schedLabel(s)}]\n${s.task}` }); } catch {}
+    if (s.once_at) q('UPDATE schedules SET enabled=0, last_run=? WHERE id=?').run(now(), s.id);
+    else q('UPDATE schedules SET last_run=?, next_run=? WHERE id=?').run(now(), nextRun(s), s.id);
+  }
+  broadcast('schedules', listSchedules());
+}, 20e3);
+
+// ───────────────────────── tasks & scheduling ─────────────────────────
+function enqueue({ agent_id, from_id, type = 'task', title, body, parent_task = null, depth = 0 }) {
+  const a = getAgent(agent_id);
+  if (!a || a.archived) throw new Error(`Agent ${agent_id} not found or retired`);
+  if (depth > MAX_DEPTH) throw new Error('Delegation chain too deep. Do the work yourself or report back.');
+  const t = now();
+  const { lastInsertRowid } = q(`INSERT INTO tasks(agent_id,from_id,type,title,body,status,parent_task,depth,created_at,updated_at)
+     VALUES(?,?,?,?,?,'queued',?,?,?,?)`).run(agent_id, from_id, type, (title || body).slice(0, 90), body, parent_task, depth, t, t);
+  const id = Number(lastInsertRowid);
+  pushTask(id);
+  if (getAgent(from_id)) broadcast('flow', { from: from_id, to: agent_id, type, task: id });
+  setImmediate(pump);
+  return getTask(id);
+}
+
+function pump() {
+  if (settings.paused) return;
+  const queued = q(`SELECT t.* FROM tasks t JOIN agents a ON a.id=t.agent_id
+      WHERE t.status='queued' AND a.archived=0 ORDER BY (t.type='report') DESC, t.id`).all();
+  for (const t of queued) {
+    const can = canStartAgent();
+    if (!can.ok) { capacityWhy = can.why; break; }
+    capacityWhy = '';
+    if (running.has(t.agent_id)) continue;
+    recentStarts.push(now());
+    startRun(getAgent(t.agent_id), t);
+  }
+}
+
+function setStatus(id, status, activity) {
+  if (activity !== undefined) q('UPDATE agents SET status=?, activity=? WHERE id=?').run(status, String(activity).slice(0, 160), id);
+  else q('UPDATE agents SET status=? WHERE id=?').run(status, id);
+  pushAgent(id);
+}
+
+function summarizeTool(name, input = {}) {
+  const pick = input.command || input.query || input.url || input.file_path || input.path || input.pattern || input.element || input.text || input.keys || input.description || input.prompt || input.task || input.question || input.name;
+  const short = (pick ? String(pick) : JSON.stringify(input)).replace(/\s+/g, ' ').slice(0, 140);
+  return { name: name.replace(/^mcp__team__/, '').replace(/^mcp__workstation__/, '🖥 ').replace(/^mcp__browser__browser_/, '🌐 ').replace(/^mcp__/, ''), detail: short };
+}
+
+function failTask(agent, task, msg) {
+  running.delete(agent.id);
+  q('UPDATE tasks SET status=?, result=?, updated_at=? WHERE id=?').run('failed', msg, now(), task.id);
+  pushTask(task.id); emit(agent.id, 'failed', { task: task.id, text: msg });
+  routeResult(agent, getTask(task.id), true);
+  setStatus(agent.id, 'error', msg.slice(0, 120));
+  pump();
+}
+
+async function startRun(agent, task) {
+  running.set(agent.id, { proc: null, taskId: task.id });
+  q(`UPDATE tasks SET status='running', updated_at=? WHERE id=?`).run(now(), task.id);
+  pushTask(task.id);
+  const fromLabel = task.from_id === 'user' ? 'the user' : task.from_id === 'scheduler' ? 'the scheduler' : (() => { const f = getAgent(task.from_id); return f ? `${f.name} (${f.id})` : task.from_id; })();
+  if (!retried.delete(task.id)) emit(agent.id, task.from_id === 'user' ? 'user_msg' : task.type === 'report' ? 'report_in' : 'task_in', { task: task.id, from: task.from_id, text: task.body });
+
+  const cwd = path.join(WORKSPACES, agent.id);
+  fs.mkdirSync(cwd, { recursive: true });
+  const mcp = { mcpServers: { team: { type: 'stdio', command: process.execPath, args: [path.join(ROOT, 'mcp-team.js')],
+    env: { RELAY_URL: `http://127.0.0.1:${PORT}`, RELAY_TOKEN: TOKEN, RELAY_AGENT_ID: agent.id } } } };
+  let allowed = ['mcp__team', 'WebSearch', 'WebFetch', 'TodoWrite', 'Task'];
+  let disallowed = [];
+
+  if (agent.workstation === 'isolated') {
+    // The computer boots lazily: on the first browser call (via the /cdp proxy) or desktop tool call.
+    mcp.mcpServers.workstation = { type: 'stdio', command: process.execPath, args: [path.join(ROOT, 'mcp-workstation.js')],
+      env: { RELAY_CONTAINER: cname(agent.id), RELAY_URL: `http://127.0.0.1:${PORT}`, RELAY_TOKEN: TOKEN, RELAY_AGENT_ID: agent.id } };
+    mcp.mcpServers.browser = { type: 'stdio', command: process.execPath, args: [PW_MCP, '--cdp-endpoint', `http://127.0.0.1:${PORT}/cdp/${TOKEN}/${agent.id}`, '--output-dir', path.join(cwd, 'browser-output')] };
+    allowed.push('mcp__workstation', 'mcp__browser'); // sandboxed: no approvals needed inside its own computer
+    disallowed = ['Bash', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Read', 'Glob', 'Grep'];
+  } else {
+    if (HOST_CHROME) mcp.mcpServers.browser = { type: 'stdio', command: process.execPath, args: [PW_MCP, '--headless', '--executable-path', HOST_CHROME, '--user-data-dir', path.join(cwd, '.browser'), '--output-dir', path.join(cwd, 'browser-output')] };
+    allowed.push('mcp__browser', `Read(/${cwd}/**)`, `Read(/${SHARED}/**)`);
+    if (agent.autonomy === 'trusted') allowed.push('Read', 'Glob', 'Grep', 'Edit', 'Write', 'Bash', 'NotebookEdit');
+  }
+  allowed.push(...JSON.parse(agent.allowed_tools || '[]'));
+
+  const runModel = effectiveModel(agent.model);
+  const prompt = task.type === 'report' ? task.body : `[Task #${task.id} from ${fromLabel}]\n${task.body}`;
+  const args = ['-p', '--output-format', 'stream-json', '--verbose',
+    '--model', runModel,
+    '--permission-mode', 'default',
+    '--append-system-prompt', systemPrompt(agent),
+    '--mcp-config', JSON.stringify(mcp),
+    '--permission-prompt-tool', 'mcp__team__approve',
+    '--allowedTools', allowed.join(','),
+    ...(disallowed.length ? ['--disallowedTools', disallowed.join(',')] : []),
+    ...(agent.workstation === 'host' ? ['--add-dir', SHARED] : []),
+  ];
+  if (agent.session_id) args.push('--resume', agent.session_id);
+
+  const proc = spawn(CLAUDE, args, { cwd, stdio: ['pipe', 'pipe', 'pipe'],
+    env: { ...process.env, MCP_TOOL_TIMEOUT: String(24 * 3600 * 1000), CLAUDE_CODE_ENTRYPOINT: 'relay' } });
+  proc.stdin.end(prompt);
+  running.set(agent.id, { proc, taskId: task.id });
+  setStatus(agent.id, 'working', task.type === 'report' ? 'Reviewing a result' : `Task #${task.id}: ${task.title}`);
+
+  let finalText = '', isError = false, stderr = '';
+  const touch = () => { const w = wsInfo.get(agent.id); if (w) w.lastUsed = now(); };
+  readline.createInterface({ input: proc.stdout }).on('line', (line) => {
+    let m; try { m = JSON.parse(line); } catch { return; }
+    touch();
+    const sub = !!m.parent_tool_use_id;
+    if (m.type === 'system' && m.subtype === 'init' && m.session_id) {
+      q('UPDATE agents SET session_id=? WHERE id=?').run(m.session_id, agent.id);
+    } else if (m.type === 'assistant') {
+      for (const c of m.message?.content || []) {
+        if (c.type === 'text' && c.text.trim() && !(runModel === 'fable' && /hit your fable limit/i.test(c.text))) emit(agent.id, 'text', { text: c.text, sub });
+        if (c.type === 'tool_use') {
+          if (c.name === 'mcp__team__delegate_task' || c.name === 'mcp__team__create_agent') continue;
+          const s = summarizeTool(c.name, c.input);
+          emit(agent.id, 'tool', { ...s, sub });
+          setStatus(agent.id, 'working', `${s.name} · ${s.detail}`);
+        }
+      }
+    } else if (m.type === 'user') {
+      for (const c of m.message?.content || []) {
+        if (c.type === 'tool_result' && c.is_error) {
+          const text = Array.isArray(c.content) ? c.content.map((x) => x.text || '').join(' ') : String(c.content || '');
+          emit(agent.id, 'tool_error', { text: text.slice(0, 300), sub });
+        }
+      }
+    } else if (m.type === 'rate_limit_event' && m.rate_limit_info) {
+      rateLimit = { ...m.rate_limit_info, at: now() }; kvSet('ratelimit', rateLimit); broadcast('ratelimit', rateLimit);
+    } else if (m.type === 'result') {
+      finalText = m.result || ''; isError = !!m.is_error;
+      if (m.session_id) q('UPDATE agents SET session_id=? WHERE id=?').run(m.session_id, agent.id);
+    }
+  });
+  proc.stderr.on('data', (d) => { stderr = (stderr + d).slice(-2000); });
+  proc.on('error', (e) => { stderr += e.message; });
+  proc.on('close', (code, signal) => {
+    running.delete(agent.id); touch();
+    const cur = getTask(task.id);
+    if (cur.status === 'running' && runModel === 'fable' && /hit your fable limit/i.test(finalText + stderr)) {
+      fableUntil = parseReset(finalText + stderr); kvSet('fableUntil', fableUntil);
+      const when = new Date(fableUntil).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+      emit(agent.id, 'system', { text: `Fable allowance used up. Using ${settings.fableFallback} until ${when}, then back to Fable.` });
+      q(`UPDATE tasks SET status='queued', updated_at=? WHERE id=?`).run(now(), task.id); retried.add(task.id); pushTask(task.id);
+      broadcast('models', modelStatus());
+      for (const x of listAgents()) if (x.model === 'fable') pushAgent(x.id);
+      setStatus(agent.id, 'idle', ''); return pump();
+    }
+    if (cur.status === 'running') {
+      const failed = isError || (code !== 0 && !finalText);
+      const result = failed ? (finalText || stderr.trim() || `Exited with code ${code ?? signal}`) : finalText;
+      q('UPDATE tasks SET status=?, result=?, updated_at=? WHERE id=?').run(failed ? 'failed' : 'done', result, now(), task.id);
+      pushTask(task.id);
+      emit(agent.id, failed ? 'failed' : 'done', { task: task.id, text: result.slice(0, 4000) });
+      if (/No conversation found|session.*not found/i.test(stderr + result)) q('UPDATE agents SET session_id=NULL WHERE id=?').run(agent.id);
+      routeResult(agent, getTask(task.id), failed);
+    }
+    const a = getAgent(agent.id);
+    if (a && !a.archived) {
+      const more = q(`SELECT COUNT(*) n FROM tasks WHERE agent_id=? AND status='queued'`).get(agent.id).n;
+      // A one-off retires only when it has nothing queued AND nothing it delegated is still pending.
+      const pending = q(`SELECT COUNT(*) n FROM tasks WHERE from_id=? AND type='task' AND status IN ('queued','running')`).get(agent.id).n;
+      if (a.kind === 'oneoff' && !more && !pending) retireAgent(agent.id);
+      else setStatus(agent.id, cur.status === 'cancelled' ? 'idle' : (isError ? 'error' : 'idle'), '');
+    }
+    pump();
+  });
+}
+
+function routeResult(agent, task, failed) {
+  if (task.type !== 'task') return;
+  const boss = getAgent(task.from_id);
+  if (!boss || boss.archived) return; // user / scheduler: result stays in the agent's feed
+  try {
+    enqueue({ agent_id: boss.id, from_id: agent.id, type: 'report', parent_task: task.id, depth: task.depth,
+      title: `Result: ${task.title}`,
+      body: `[Result from ${agent.name} (${agent.id}) for task #${task.id} "${task.title}"${failed ? ' — FAILED' : ''}]\n${task.result}` });
+  } catch (e) { emit(agent.id, 'tool_error', { text: `Could not report back: ${e.message}` }); }
+}
+
+function stopAgent(id) {
+  const r = running.get(id);
+  q(`UPDATE tasks SET status='cancelled', updated_at=? WHERE agent_id=? AND status='running'`).run(now(), id);
+  if (r?.proc) { r.proc.kill('SIGTERM'); setTimeout(() => r.proc.exitCode === null && r.proc.kill('SIGKILL'), 4000); }
+  if (r) pushTask(r.taskId);
+  for (const ap of q(`SELECT id FROM approvals WHERE agent_id=? AND status='pending'`).all(id)) decideApproval(ap.id, 'expired');
+}
+
+// ───────────────────────── approvals ─────────────────────────
+function createApproval(agentId, { kind, tool, input }) {
+  const a = getAgent(agentId);
+  const allowed = JSON.parse(a?.allowed_tools || '[]');
+  if (kind === 'permission' && allowed.includes(tool)) return { id: null, status: 'allowed' };
+  const id = crypto.randomUUID();
+  q(`INSERT INTO approvals(id,agent_id,kind,tool,input,status,ts) VALUES(?,?,?,?,?,'pending',?)`).run(id, agentId, kind, tool, JSON.stringify(input || {}), now());
+  setStatus(agentId, 'waiting', kind === 'question' ? 'Waiting for your answer' : `Needs approval: ${tool}`);
+  broadcast('approval', publicApproval(q('SELECT * FROM approvals WHERE id=?').get(id)));
+  return { id, status: 'pending' };
+}
+const publicApproval = (r) => ({ ...r, input: JSON.parse(r.input || '{}') });
+function decideApproval(id, status, answer = null) {
+  const r = q('SELECT * FROM approvals WHERE id=?').get(id);
+  if (!r || r.status !== 'pending') return r;
+  q('UPDATE approvals SET status=?, answer=? WHERE id=?').run(status, answer, id);
+  emit(r.agent_id, 'approval', { tool: r.tool, kind: r.kind, status, answer, input: JSON.parse(r.input) });
+  if (running.has(r.agent_id)) setStatus(r.agent_id, 'working', status === 'allowed' ? `Approved: ${r.tool}` : 'Continuing');
+  broadcast('approval', publicApproval(q('SELECT * FROM approvals WHERE id=?').get(id)));
+  return r;
+}
+
+// ───────────────────────── HTTP ─────────────────────────
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
+const json = (res, code, obj) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(obj)); };
+async function body(req) {
+  let s = ''; for await (const c of req) { s += c; if (s.length > 1e6) throw new Error('Body too large'); }
+  return s ? JSON.parse(s) : {};
+}
+
+// Who may talk to Relay: direct localhost, or the owner's own Tailscale login via `tailscale serve`.
+function authorized(req) {
+  const viaProxy = 'x-forwarded-for' in req.headers || 'tailscale-user-login' in req.headers;
+  if (!viaProxy) return ['127.0.0.1', 'localhost'].includes((req.headers.host || '').replace(/:\d+$/, ''));
+  return !!OWNER && req.headers['tailscale-user-login'] === OWNER;
+}
+
+function snapshot() {
+  return {
+    agents: listAgents(true).filter((a) => !a.archived || now() - a.created_at < 864e5 * 7).map(publicAgent),
+    tasks: q('SELECT * FROM tasks ORDER BY id DESC LIMIT 300').all(),
+    approvals: q(`SELECT * FROM approvals WHERE status='pending' ORDER BY ts`).all().map(publicApproval),
+    schedules: listSchedules(),
+    settings, rateLimit, capacity: capacity(), models: modelStatus(), limits: { idleMinutes: settings.idleMinutes, shared: SHARED, owner: OWNER, remoteUrl: REMOTE_URL, dataDir: DATA },
+  };
+}
+
+function proxyHttp(req, res, port, p) {
+  const up = http.request({ host: '127.0.0.1', port, path: p, method: req.method, headers: { ...req.headers, host: `127.0.0.1:${port}` } }, (pr) => {
+    res.writeHead(pr.statusCode, pr.headers); pr.pipe(res);
+  });
+  up.on('error', () => { if (!res.headersSent) json(res, 502, { error: 'Computer is not reachable (asleep?)' }); });
+  req.pipe(up);
+}
+
+const routes = [
+  ['GET', /^\/api\/state$/, (req, res) => json(res, 200, snapshot())],
+  ['GET', /^\/api\/stream$/, (req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive', 'x-accel-buffering': 'no' });
+    res.write(`event: hello\ndata: {}\n\n`);
+    clients.add(res);
+    const ping = setInterval(() => res.write(': ping\n\n'), 20000);
+    req.on('close', () => { clearInterval(ping); clients.delete(res); });
+  }],
+  ['GET', /^\/api\/agents\/([\w-]+)\/events$/, (req, res, [id], url) => {
+    const before = Number(url.searchParams.get('before')) || 1e15;
+    const rows = q('SELECT * FROM events WHERE agent_id=? AND id<? ORDER BY id DESC LIMIT 200').all(id, before);
+    json(res, 200, rows.reverse().map((r) => ({ ...r, data: JSON.parse(r.data) })));
+  }],
+  ['GET', /^\/api\/agents\/([\w-]+)\/screen\.jpg$/, async (req, res, [id], url) => {
+    if (!wsInfo.has(id)) return json(res, 404, { error: 'asleep' });
+    const buf = await screenshot(id, Math.min(1440, Number(url.searchParams.get('w')) || 560));
+    if (!buf) return json(res, 503, { error: 'no screen' });
+    res.writeHead(200, { 'content-type': 'image/jpeg', 'cache-control': 'no-store' }); res.end(buf);
+  }],
+  ['GET', /^\/ws\/([\w-]+)\/vnc(\/.*)?$/, (req, res, [id, rest], url) => {
+    const w = wsInfo.get(id); if (!w) return json(res, 404, { error: 'Computer is asleep' });
+    proxyHttp(req, res, w.vnc, (rest || '/') + url.search);
+  }],
+  ['POST', /^\/api\/agents$/, async (req, res) => {
+    const b = await body(req);
+    const a = createAgent({ ...b, created_by: 'user', parent_id: b.parent_id || 'chief' });
+    if (b.task) enqueue({ agent_id: a.id, from_id: 'user', body: b.task });
+    json(res, 200, { agent: publicAgent(a) });
+  }],
+  ['PATCH', /^\/api\/agents\/([\w-]+)$/, async (req, res, [id]) => {
+    const b = await body(req); const a = getAgent(id); if (!a) return json(res, 404, { error: 'not found' });
+    const f = { name: b.name ?? a.name, icon: b.icon ?? a.icon, role: b.role ?? a.role, instructions: b.instructions ?? a.instructions,
+      model: MODELS.includes(b.model) ? b.model : a.model,
+      autonomy: ['ask', 'trusted'].includes(b.autonomy) ? b.autonomy : a.autonomy,
+      workstation: ['isolated', 'host'].includes(b.workstation) ? b.workstation : a.workstation,
+      parent_id: id === 'chief' ? null : (b.parent_id && getAgent(b.parent_id) && b.parent_id !== id ? b.parent_id : a.parent_id),
+      allowed_tools: Array.isArray(b.allowed_tools) ? JSON.stringify(b.allowed_tools) : a.allowed_tools };
+    q('UPDATE agents SET name=?,icon=?,role=?,instructions=?,model=?,autonomy=?,workstation=?,parent_id=?,allowed_tools=? WHERE id=?')
+      .run(f.name, f.icon, f.role, f.instructions, f.model, f.autonomy, f.workstation, f.parent_id, f.allowed_tools, id);
+    if (a.workstation === 'isolated' && f.workstation === 'host' && wsInfo.has(id)) sleepWorkstation(id);
+    pushAgent(id); json(res, 200, { ok: true });
+  }],
+  ['POST', /^\/api\/agents\/([\w-]+)\/message$/, async (req, res, [id]) => {
+    const b = await body(req); if (!b.text?.trim()) return json(res, 400, { error: 'empty' });
+    json(res, 200, { task: enqueue({ agent_id: id, from_id: 'user', body: b.text.trim() }) });
+  }],
+  ['POST', /^\/api\/agents\/([\w-]+)\/stop$/, (req, res, [id]) => { stopAgent(id); json(res, 200, { ok: true }); }],
+  ['POST', /^\/api\/agents\/([\w-]+)\/reset$/, (req, res, [id]) => {
+    stopAgent(id); q('UPDATE agents SET session_id=NULL WHERE id=?').run(id); emit(id, 'system', { text: 'Memory cleared. Next task starts a fresh conversation.' }); pushAgent(id); json(res, 200, { ok: true });
+  }],
+  ['POST', /^\/api\/agents\/([\w-]+)\/computer$/, async (req, res, [id]) => {
+    const b = await body(req); const a = getAgent(id);
+    if (!a || a.workstation !== 'isolated') return json(res, 400, { error: 'This agent works on your machine, not an isolated computer.' });
+    if (b.action === 'wake') {
+      if (!wsInfo.has(id) && !canBootComputer() && !freeAWorkstation()) return json(res, 409, { error: 'Not enough free memory to boot another computer right now.' });
+      ensureWorkstation(id).catch((e) => emit(id, 'tool_error', { text: e.message }));
+    } else if (b.action === 'sleep') {
+      if (running.has(id)) return json(res, 409, { error: 'Agent is working. Stop it first.' });
+      await sleepWorkstation(id);
+    } else if (b.action === 'wipe') {
+      if (running.has(id)) return json(res, 409, { error: 'Agent is working. Stop it first.' });
+      await destroyWorkstation(id); emit(id, 'system', { text: 'Computer wiped. A fresh one is created on the next task.' });
+    }
+    json(res, 200, { ok: true });
+  }],
+  ['DELETE', /^\/api\/agents\/([\w-]+)$/, (req, res, [id]) => { retireAgent(id); json(res, 200, { ok: true }); }],
+  ['POST', /^\/api\/tasks\/(\d+)\/cancel$/, (req, res, [id]) => {
+    const t = getTask(Number(id)); if (!t) return json(res, 404, { error: 'not found' });
+    if (t.status === 'running') stopAgent(t.agent_id);
+    else if (t.status === 'queued') { q(`UPDATE tasks SET status='cancelled', updated_at=? WHERE id=?`).run(now(), t.id); pushTask(t.id); }
+    json(res, 200, { ok: true });
+  }],
+  ['POST', /^\/api\/schedules$/, async (req, res) => json(res, 200, { schedule: createSchedule({ ...(await body(req)), created_by: 'user' }) })],
+  ['DELETE', /^\/api\/schedules\/(\d+)$/, (req, res, [id]) => { q('UPDATE schedules SET enabled=0 WHERE id=?').run(Number(id)); broadcast('schedules', listSchedules()); json(res, 200, { ok: true }); }],
+  ['POST', /^\/api\/approvals\/([\w-]+)$/, async (req, res, [id]) => {
+    const b = await body(req); const r = q('SELECT * FROM approvals WHERE id=?').get(id);
+    if (!r) return json(res, 404, { error: 'not found' });
+    if (b.decision === 'always') {
+      const a = getAgent(r.agent_id); const list = JSON.parse(a.allowed_tools || '[]');
+      if (!list.includes(r.tool)) list.push(r.tool);
+      q('UPDATE agents SET allowed_tools=? WHERE id=?').run(JSON.stringify(list), a.id); pushAgent(a.id);
+    }
+    const status = r.kind === 'question' ? (b.decision === 'deny' ? 'dismissed' : 'answered') : (b.decision === 'deny' ? 'denied' : 'allowed');
+    decideApproval(id, status, b.answer || null);
+    json(res, 200, { ok: true });
+  }],
+  ['POST', /^\/api\/settings$/, async (req, res) => {
+    const b = await body(req);
+    if (b.paused !== undefined) settings.paused = !!b.paused;
+    for (const [k, [lo, hi]] of Object.entries(SETTING_RANGES)) {
+      if (b[k] !== undefined && Number.isFinite(Number(b[k]))) settings[k] = Math.round(Math.max(lo, Math.min(hi, Number(b[k]))));
+    }
+    if (MODELS.includes(b.defaultModel)) settings.defaultModel = b.defaultModel;
+    if (['opus', 'sonnet', 'haiku'].includes(b.fableFallback)) settings.fableFallback = b.fableFallback;
+    if (['isolated', 'host'].includes(b.defaultComputer)) settings.defaultComputer = b.defaultComputer;
+    if (b.reset === true) settings = { ...DEFAULT_SETTINGS, paused: settings.paused };
+    kvSet('settings', settings); broadcast('settings', settings); broadcast('models', modelStatus()); for (const x of listAgents()) if (x.model === 'fable') pushAgent(x.id); pump();
+    json(res, 200, settings);
+  }],
+
+  // ── internal API, used only by mcp-team.js inside agents
+  ['GET', /^\/internal\/agents$/, (req, res) => json(res, 200, { agents: listAgents() })],
+  ['POST', /^\/internal\/agents$/, async (req, res, _, __, caller) => {
+    const b = await body(req);
+    const a = createAgent({ name: b.name, role: b.role, instructions: b.instructions, icon: b.icon, model: b.model, workstation: b.workstation,
+      kind: b.kind === 'oneoff' ? 'oneoff' : 'standing', autonomy: caller.autonomy, parent_id: caller.id, created_by: caller.id });
+    json(res, 200, { agent: a });
+  }],
+  ['POST', /^\/internal\/delegate$/, async (req, res, _, __, caller) => {
+    const b = await body(req);
+    if (b.agent_id === caller.id) return json(res, 400, { error: 'You cannot delegate to yourself.' });
+    const cur = running.get(caller.id); const parent = cur ? getTask(cur.taskId) : null;
+    const task = enqueue({ agent_id: b.agent_id, from_id: caller.id, title: b.title, body: b.task, parent_task: parent?.id, depth: (parent?.depth || 0) + 1 });
+    emit(caller.id, 'delegate', { to: b.agent_id, task: task.id, title: task.title, text: b.task });
+    json(res, 200, { task });
+  }],
+  ['POST', /^\/internal\/retire$/, async (req, res, _, __, caller) => {
+    const b = await body(req); const t = getAgent(b.agent_id);
+    if (!t) return json(res, 404, { error: 'No such agent' });
+    if (caller.id !== 'chief' && t.parent_id !== caller.id) return json(res, 403, { error: 'You can only retire agents you manage.' });
+    retireAgent(t.id); json(res, 200, { ok: true });
+  }],
+  ['POST', /^\/internal\/computer$/, async (req, res, _, __, caller) => {
+    if (caller.workstation !== 'isolated') return json(res, 400, { error: 'You work on the host machine; you have no isolated computer.' });
+    await acquireWorkstation(caller.id); json(res, 200, { ok: true });
+  }],
+  ['GET', /^\/internal\/schedules$/, (req, res) => json(res, 200, { schedules: listSchedules() })],
+  ['POST', /^\/internal\/schedules$/, async (req, res, _, __, caller) => {
+    const b = await body(req);
+    const s = createSchedule({ ...b, agent_id: b.agent_id || caller.id, created_by: caller.id });
+    emit(caller.id, 'schedule', { id: s.id, agent: s.agent_id, label: s.label, task: s.task });
+    json(res, 200, { schedule: s });
+  }],
+  ['POST', /^\/internal\/schedules\/(\d+)\/cancel$/, (req, res, [id]) => { q('UPDATE schedules SET enabled=0 WHERE id=?').run(Number(id)); broadcast('schedules', listSchedules()); json(res, 200, { ok: true }); }],
+  ['POST', /^\/internal\/approvals$/, async (req, res, _, __, caller) => json(res, 200, createApproval(caller.id, await body(req)))],
+  ['GET', /^\/internal\/approvals\/([\w-]+)$/, (req, res, [id]) => {
+    const r = q('SELECT status, answer FROM approvals WHERE id=?').get(id);
+    json(res, r ? 200 : 404, r || { error: 'not found' });
+  }],
+];
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, 'http://x');
+  try {
+    let caller = null;
+    const cdp = url.pathname.match(/^\/cdp\/([0-9a-f]+)\/([\w-]+)(\/.*)?$/);
+    if (cdp) {
+      if (cdp[1] !== TOKEN || 'x-forwarded-for' in req.headers || getAgent(cdp[2])?.workstation !== 'isolated') return json(res, 403, { error: 'forbidden' });
+      const w = await acquireWorkstation(cdp[2]);
+      const r = await fetch(`http://127.0.0.1:${w.cdp}${cdp[3] || '/json/version'}`);
+      const text = (await r.text()).replace(/ws:\/\/[^/"]+/g, `ws://127.0.0.1:${PORT}/cdp/${TOKEN}/${cdp[2]}`);
+      res.writeHead(r.status, { 'content-type': r.headers.get('content-type') || 'application/json' }); return res.end(text);
+    }
+    if (url.pathname.startsWith('/internal/')) {
+      if (req.headers['x-relay-token'] !== TOKEN || 'x-forwarded-for' in req.headers) return json(res, 403, { error: 'forbidden' });
+      caller = getAgent(req.headers['x-relay-agent']);
+      if (!caller) return json(res, 403, { error: 'unknown agent' });
+    } else {
+      if (!authorized(req)) return json(res, 403, { error: 'Relay only answers to its owner.' });
+      // Block cross-site form posts: mutations must carry our custom header (forces a CORS preflight).
+      if (req.method !== 'GET' && url.pathname.startsWith('/api/') && req.headers['x-relay'] !== '1') return json(res, 403, { error: 'missing x-relay header' });
+    }
+    for (const [m, re, fn] of routes) {
+      const match = req.method === m && url.pathname.match(re);
+      if (match) return await fn(req, res, match.slice(1), url, caller);
+    }
+    if (req.method !== 'GET') return json(res, 404, { error: 'not found' });
+    const file = path.normalize(path.join(ROOT, 'public', url.pathname === '/' ? 'index.html' : url.pathname));
+    if (!file.startsWith(path.join(ROOT, 'public'))) return json(res, 403, { error: 'forbidden' });
+    fs.readFile(file, (err, buf) => {
+      if (err) return json(res, 404, { error: 'not found' });
+      res.writeHead(200, { 'content-type': MIME[path.extname(file)] || 'application/octet-stream', 'cache-control': 'no-cache' });
+      res.end(buf);
+    });
+  } catch (e) {
+    if (!res.headersSent) json(res, 400, { error: e.message });
+  }
+});
+
+// Live screen (noVNC) websocket → the agent's computer.
+server.on('upgrade', (req, socket, head) => {
+  const c = req.url.match(/^\/cdp\/([0-9a-f]+)\/([\w-]+)(\/.*)$/);
+  if (c) {
+    const w = c[1] === TOKEN && !('x-forwarded-for' in req.headers) && wsInfo.get(c[2]);
+    if (!w) { socket.end('HTTP/1.1 403 Forbidden\r\n\r\n'); return; }
+    return pipeUpgrade(req, socket, head, w.cdp, c[3]);
+  }
+  const m = req.url.match(/^\/ws\/([\w-]+)\/vnc(\/[^?]*)?(\?.*)?$/);
+  const w = m && wsInfo.get(m[1]);
+  if (!authorized(req) || !w) { socket.end('HTTP/1.1 403 Forbidden\r\n\r\n'); return; }
+  pipeUpgrade(req, socket, head, w.vnc, `${m[2] || '/'}${m[3] || ''}`);
+});
+function pipeUpgrade(req, socket, head, port, p) {
+  const up = net.connect(port, '127.0.0.1', () => {
+    let hdr = `GET ${p} HTTP/1.1\r\n`;
+    for (let i = 0; i < req.rawHeaders.length; i += 2) {
+      const k = req.rawHeaders[i]; hdr += `${k}: ${k.toLowerCase() === 'host' ? `127.0.0.1:${port}` : req.rawHeaders[i + 1]}\r\n`;
+    }
+    up.write(hdr + '\r\n'); if (head?.length) up.write(head);
+    up.pipe(socket); socket.pipe(up);
+  });
+  up.on('error', () => socket.destroy()); socket.on('error', () => up.destroy());
+}
+
+server.requestTimeout = 0;
+await syncWorkstations();
+server.listen(PORT, HOST, () => {
+  console.log(`\n  ⟡ Relay is live → http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`);
+  console.log(`    owner (Tailscale): ${OWNER || 'unknown: remote access disabled'}`);
+  console.log(`    capacity: automatic (keeps ${settings.reserveMB} MB free) · computers sleep after ${settings.idleMinutes} min idle · host browser: ${HOST_CHROME ? 'yes' : 'not found'}\n`);
+  pump();
+});
+for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { for (const [id] of running) stopAgent(id); setTimeout(() => process.exit(0), 300); });
