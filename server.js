@@ -523,8 +523,8 @@ ${cloud?.enabled() ? `   ☁ CLOUD: for heavy, long or parallel self-contained w
 ${links.length ? `   BRIDGES: you can hand work to these other workflows' Chiefs with mcp__team__message_workflow (asynchronous; the result comes back to you like a delegated task):\n${links.map((w) => `     - ${w.id}: ${w.icon} ${w.name}`).join('\n')}\n   Use them when the work belongs to that workflow. Don't use them for things your own team can do.` : '   This workflow has no bridges to other workflows, so it works alone.'}
 4. When results come back, check them, combine them, and give the user a crisp report.
 5. Keep the team lean: use kind "oneoff" for single jobs, and retire agents that are no longer useful. Choosing each agent's model and computer is your call, based on the job. Models available (pass the id as create_agent's "model"):
-${providers.catalog().map((m) => `     - "${m.id}": ${m.label}, ${m.note}${m.experimental ? ' [EXPERIMENTAL: weaker at tool use and team work; give it simple, well-scoped jobs]' : ''}`).join('\n')}
-   You don't set reasoning effort: the user's per-model reasoning settings apply automatically. All agents share the user's usage limits.
+${providers.catalog().map((m) => `     - "${m.id}": ${m.label}, ${m.use === 'limited' ? `LIMITED by the user: ${m.userNote || 'use only where clearly appropriate'}` : m.userNote ? `${m.userNote} (use for anything)` : `${m.note} (use for anything)`}`).join('\n')}
+   Respect each model's limits and notes. Weigh capability, speed and cost for each job. You don't set reasoning effort: the user's per-model reasoning settings apply automatically. All agents share the user's usage limits.
 ${a.instructions ? `\nStanding instructions from the user:\n${a.instructions}` : ''}`;
   }
   return `${common}

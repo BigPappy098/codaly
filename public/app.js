@@ -35,7 +35,7 @@ const modelName = (m) => catalog().find((x) => x.id === m)?.label || MODELS.find
 function modelPicker(attrs, val) {
   const groups = {}; for (const m of catalog()) (groups[m.provider] ||= []).push(m);
   const missing = val && !catalog().some((m) => m.id === val) ? `<option value="${esc(val)}" selected>${esc(modelName(val))} (not available)</option>` : '';
-  return `<select ${attrs}>${missing}${Object.entries(groups).map(([p, ms]) => `<optgroup label="${PROV_NAME[p] || p}">${ms.map((m) => `<option value="${esc(m.id)}" ${m.id === val ? 'selected' : ''}>${esc(m.label)}${m.experimental ? ' · experimental' : ''}</option>`).join('')}</optgroup>`).join('')}</select>`;
+  return `<select ${attrs}>${missing}${Object.entries(groups).map(([p, ms]) => `<optgroup label="${PROV_NAME[p] || p}">${ms.map((m) => `<option value="${esc(m.id)}" ${m.id === val ? 'selected' : ''}>${esc(m.label)}${m.use === 'limited' ? ' · limited' : ''}</option>`).join('')}</optgroup>`).join('')}</select>`;
 }
 const effortName = (v) => EFFORTS.find(([k]) => k === v)?.[1] || 'Recommended';
 const EFFORT_SHORT = { low: 'low', medium: 'med', high: 'high', xhigh: 'x-high', max: 'max' };
@@ -732,7 +732,7 @@ document.addEventListener('click', async (e) => {
     const fb = S.models && !S.models.fableAvailable ? `<div class="menu-note">Fable allowance used up until ${new Date(S.models.fableUntil).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })}. Fable agents use ${esc(S.models.fallback)} until then.</div>` : '';
     menu.dataset.agent = a.id;
     const groups = {}; for (const m of catalog()) (groups[m.provider] ||= []).push(m);
-    menu.innerHTML = `<div class="menu-h">Model for ${esc(a.name)}</div>${fb}` + Object.entries(groups).map(([p, ms]) => `${Object.keys(groups).length > 1 ? `<div class="menu-h">${PROV_NAME[p] || p}</div>` : ''}${ms.map((m) => `<button data-model="${esc(m.id)}" class="${a.model === m.id ? 'on' : ''}"><b>${esc(m.label)}${m.experimental ? ' <em class="exp">experimental</em>' : ''}</b><span>${esc(m.note || '')}</span>${a.model === m.id ? '<i>✓</i>' : ''}</button>`).join('')}`).join('');
+    menu.innerHTML = `<div class="menu-h">Model for ${esc(a.name)}</div>${fb}` + Object.entries(groups).map(([p, ms]) => `${Object.keys(groups).length > 1 ? `<div class="menu-h">${PROV_NAME[p] || p}</div>` : ''}${ms.map((m) => `<button data-model="${esc(m.id)}" class="${a.model === m.id ? 'on' : ''}"><b>${esc(m.label)}${m.use === 'limited' ? ' <em class="exp">limited</em>' : ''}</b><span>${esc(m.note || '')}</span>${a.model === m.id ? '<i>✓</i>' : ''}</button>`).join('')}`).join('');
     menu.style.left = Math.max(12, Math.min(r.left, innerWidth - 282)) + 'px'; menu.style.top = r.bottom + 8 + 'px'; menu.hidden = !menu.hidden;
     return;
   }
@@ -1124,10 +1124,18 @@ $('#settings').addEventListener('click', async (e) => {
 
 // ═════════════════════════ AI providers (settings) ═════════════════════════
 const PV = { draft: {}, claudeAuth: null, or: null, local: null, lists: { openrouter: null, local: null }, filter: { openrouter: '', local: '' }, status: '' };
-function pvSelected(p) { if (!PV[p === 'openrouter' ? 'or' : 'local']) PV[p === 'openrouter' ? 'or' : 'local'] = new Set((S.providers?.[p]?.models) || []); return PV[p === 'openrouter' ? 'or' : 'local']; }
+// chosen models for a provider: Map(id -> { use, note })
+function pvSelected(p) {
+  const k = p === 'openrouter' ? 'or' : 'local';
+  if (!PV[k]) PV[k] = new Map(((S.providers?.[p]?.models) || []).map((m) => (typeof m === 'string' ? [m, { use: 'any', note: '' }] : [m.id, { use: m.use || 'any', note: m.note || '' }])));
+  return PV[k];
+}
+const pvModels = (p) => [...pvSelected(p)].map(([id, v]) => ({ id, use: v.use, note: v.note }));
 function pvList(p) {
   const list = PV.lists[p]; const sel = pvSelected(p);
-  const chips = [...sel].map((m) => `<span class="pv-chip">${esc(m)}<button type="button" data-pv-rm="${p}|${esc(m)}" aria-label="Remove">×</button></span>`).join('') || '<em class="note" style="margin:0">No models chosen yet.</em>';
+  const chips = [...sel].map(([id, v]) => `<div class="pv-row" data-pv-model="${p}|${esc(id)}">
+      <div class="pv-row-h"><b>${esc(id)}</b><select data-pv-use><option value="any" ${v.use !== 'limited' ? 'selected' : ''}>Use for anything</option><option value="limited" ${v.use === 'limited' ? 'selected' : ''}>Limited</option></select><button type="button" data-pv-rm="${p}|${esc(id)}" aria-label="Remove">×</button></div>
+      <input data-pv-note placeholder="${v.use === 'limited' ? 'Limit, e.g. only quick summaries, never code' : 'Optional note for the Chief, e.g. cheap bulk research, best at code'}" value="${esc(v.note)}" maxlength="300"></div>`).join('') || '<em class="note" style="margin:0">No models chosen yet.</em>';
   if (!list) return `<div class="pv-chips">${chips}</div>`;
   const f = PV.filter[p].toLowerCase(); const shown = list.filter((m) => !f || m.id.toLowerCase().includes(f) || String(m.name || '').toLowerCase().includes(f)).slice(0, 80);
   return `<div class="pv-chips">${chips}</div><input class="pv-search" data-pv-filter="${p}" placeholder="Search ${list.length} models…" value="${esc(PV.filter[p])}">
@@ -1151,23 +1159,30 @@ function providersHTML() {
       ${auth === 'apikey' ? `<label class="f"><span>Anthropic API key ${P.anthropicKey ? `<em>saved (${esc(P.anthropicKey)}); leave empty to keep</em>` : ''}</span><input type="password" id="pv-anthropic" placeholder="sk-ant-…" autocomplete="off" value="${esc(D.anthropicKey || '')}"></label>` : ''}
       <p class="note">${auth === 'login' ? 'Uses the Claude plan you\'re signed into in Claude Code.' : 'Billed per use by Anthropic (console.anthropic.com).'}</p>
       <div class="row-actions"><button class="btn sm primary" data-pv="save-claude">Save</button><button class="btn sm" data-pv="test" data-model="haiku">Test</button></div></div>
-    <div class="prov"><div class="prov-h"><b>OpenRouter</b><span class="pill">experimental for non-Claude models</span><label class="pv-toggle"><input type="checkbox" id="pv-or-on" ${or.enabled ? 'checked' : ''}> On</label></div>
+    <div class="prov"><div class="prov-h"><b>OpenRouter</b><label class="pv-toggle"><input type="checkbox" id="pv-or-on" ${or.enabled ? 'checked' : ''}> On</label></div>
       <label class="f"><span>OpenRouter key ${P.openrouterKey ? `<em>saved (${esc(P.openrouterKey)}); leave empty to keep</em>` : ''}</span><input type="password" id="pv-or-key" placeholder="sk-or-…" autocomplete="off" value="${esc(D.orKey || '')}"></label>
       <div class="f"><span>Models the Chief may use</span>${pvList('openrouter')}</div>
-      <div class="row-actions"><button class="btn sm" data-pv="load-openrouter">Choose models</button><button class="btn sm primary" data-pv="save-openrouter">Save</button>${or.models?.length ? `<button class="btn sm" data-pv="test" data-model="or:${esc(or.models[0])}">Test</button>` : ''}</div></div>
-    <div class="prov"><div class="prov-h"><b>Local models</b><span class="pill">experimental · needs a strong computer</span><label class="pv-toggle"><input type="checkbox" id="pv-loc-on" ${loc.enabled ? 'checked' : ''}> On</label></div>
+      <div class="row-actions"><button class="btn sm" data-pv="load-openrouter">Choose models</button><button class="btn sm primary" data-pv="save-openrouter">Save</button>${or.models?.length ? `<button class="btn sm" data-pv="test" data-model="or:${esc(or.models[0].id || or.models[0])}">Test</button>` : ''}</div></div>
+    <div class="prov"><div class="prov-h"><b>Local models</b><label class="pv-toggle"><input type="checkbox" id="pv-loc-on" ${loc.enabled ? 'checked' : ''}> On</label></div>
       <label class="f"><span>Server</span>${seg('prov-localkind', Object.entries(P.localKinds || {}).map(([k, v]) => [k, v.label]), loc.kind || 'ollama')}</label>
       <div class="row2"><label class="f"><span>Address</span><input id="pv-loc-url" value="${esc(loc.baseUrl || '')}"></label><label class="f"><span>Context size (tokens)</span><input id="pv-loc-ctx" type="number" min="4000" step="1000" value="${esc(loc.contextTokens || 64000)}"></label></div>
       <label class="f"><span>Token <em>optional${P.localToken ? `, saved (${esc(P.localToken)})` : ''}</em></span><input type="password" id="pv-loc-token" autocomplete="off" value="${esc(D.locToken || '')}"></label>
       <div class="f"><span>Models the Chief may use</span>${pvList('local')}</div>
-      <p class="note">Agent work needs a capable model with tool use and a large context (64k+). Small models will struggle.</p>
-      <div class="row-actions"><button class="btn sm" data-pv="load-local">Find models</button><button class="btn sm primary" data-pv="save-local">Save</button>${loc.models?.length ? `<button class="btn sm" data-pv="test" data-model="local:${esc(loc.models[0])}">Test</button>` : ''}</div></div>
+      <p class="note">Agent work needs models with tool use and a large context (64k+).</p>
+      <div class="row-actions"><button class="btn sm" data-pv="load-local">Find models</button><button class="btn sm primary" data-pv="save-local">Save</button>${loc.models?.length ? `<button class="btn sm" data-pv="test" data-model="local:${esc(loc.models[0].id || loc.models[0])}">Test</button>` : ''}</div></div>
     <div id="pv-status" class="wz-status ${PV.status.startsWith('✓') ? 'ok' : PV.status.startsWith('✕') ? 'bad' : ''}" ${PV.status ? '' : 'hidden'}>${esc(PV.status)}</div>
   </section>`;
 }
 const pvSet = (msg) => { PV.status = msg; const el = $('#pv-status'); if (el) { el.hidden = !msg; el.textContent = msg; el.className = `wz-status ${msg.startsWith('✓') ? 'ok' : msg.startsWith('✕') ? 'bad' : ''}`; } };
 $('#settings').addEventListener('input', (e) => { const f = e.target.closest('[data-pv-filter]'); if (f) { PV.filter[f.dataset.pvFilter] = f.value; const box = f.closest('.f'); const pos = f.selectionStart; box.innerHTML = `<span>Models the Chief may use</span>${pvList(f.dataset.pvFilter)}`; const nf = $('[data-pv-filter]', box); nf.focus(); nf.setSelectionRange(pos, pos); } });
-$('#settings').addEventListener('change', (e) => { const c = e.target.closest('[data-pv-pick]'); if (c) { const sel = pvSelected(c.dataset.pvPick); c.checked ? sel.add(c.value) : sel.delete(c.value); const box = c.closest('.f'); $('.pv-chips', box).outerHTML = pvList(c.dataset.pvPick).match(/^<div class="pv-chips">[\s\S]*?<\/div>/)[0]; } });
+const pvRedrawChips = (p, box) => { const tmp = document.createElement('div'); tmp.innerHTML = pvList(p); $('.pv-chips', box).replaceWith($('.pv-chips', tmp)); };
+$('#settings').addEventListener('change', (e) => {
+  const c = e.target.closest('[data-pv-pick]');
+  if (c) { const sel = pvSelected(c.dataset.pvPick); c.checked ? sel.set(c.value, sel.get(c.value) || { use: 'any', note: '' }) : sel.delete(c.value); pvRedrawChips(c.dataset.pvPick, c.closest('.f')); return; }
+  const u = e.target.closest('[data-pv-use]');
+  if (u) { const [p, id] = u.closest('[data-pv-model]').dataset.pvModel.split('|'); pvSelected(p).get(id).use = u.value; pvRedrawChips(p, u.closest('.f')); }
+});
+$('#settings').addEventListener('input', (e) => { const n = e.target.closest('[data-pv-note]'); if (n) { const [p, id] = n.closest('[data-pv-model]').dataset.pvModel.split('|'); pvSelected(p).get(id).note = n.value; } });
 $('#settings').addEventListener('click', async (e) => {
   const rm = e.target.closest('[data-pv-rm]'); if (rm) { const [p, m] = rm.dataset.pvRm.split('|'); pvSelected(p).delete(m); pvCapture(); renderSettings(); return; }
   const b = e.target.closest('[data-pv]'); if (!b) return;
@@ -1181,11 +1196,11 @@ $('#settings').addEventListener('click', async (e) => {
     }
     if (act === 'save-openrouter') {
       const key = $('#pv-or-key').value.trim();
-      S.providers = await api('/api/providers', { method: 'POST', body: { openrouter: { enabled: $('#pv-or-on').checked, models: [...pvSelected('openrouter')], ...(key ? { key } : {}) } } }); S.catalog = (await api('/api/state')).catalog; for (const k of ['orOn', 'orKey']) delete PV.draft[k]; PV.status = '✓ OpenRouter saved.'; renderSettings();
+      S.providers = await api('/api/providers', { method: 'POST', body: { openrouter: { enabled: $('#pv-or-on').checked, models: pvModels('openrouter'), ...(key ? { key } : {}) } } }); S.catalog = (await api('/api/state')).catalog; for (const k of ['orOn', 'orKey']) delete PV.draft[k]; PV.status = '✓ OpenRouter saved.'; renderSettings();
     }
     if (act === 'save-local') {
       const tok = $('#pv-loc-token').value;
-      await api('/api/providers', { method: 'POST', body: { local: { enabled: $('#pv-loc-on').checked, kind: $('.seg[data-name="prov-localkind"] .on')?.dataset.v, baseUrl: $('#pv-loc-url').value.trim(), contextTokens: Number($('#pv-loc-ctx').value), models: [...pvSelected('local')], ...(tok ? { token: tok } : {}) } } }); { const st = await api('/api/state'); S.providers = st.providers; S.catalog = st.catalog; } for (const k of ['locOn', 'locUrl', 'locCtx', 'locToken', 'locKind']) delete PV.draft[k]; PV.status = '✓ Local models saved.'; renderSettings();
+      await api('/api/providers', { method: 'POST', body: { local: { enabled: $('#pv-loc-on').checked, kind: $('.seg[data-name="prov-localkind"] .on')?.dataset.v, baseUrl: $('#pv-loc-url').value.trim(), contextTokens: Number($('#pv-loc-ctx').value), models: pvModels('local'), ...(tok ? { token: tok } : {}) } } }); { const st = await api('/api/state'); S.providers = st.providers; S.catalog = st.catalog; } for (const k of ['locOn', 'locUrl', 'locCtx', 'locToken', 'locKind']) delete PV.draft[k]; PV.status = '✓ Local models saved.'; renderSettings();
     }
     if (act === 'test') { pvSet(`Testing ${b.dataset.model}… (one tiny request)`); const r = await api('/api/providers/test', { method: 'POST', body: { model: b.dataset.model } }); pvSet(r.ok ? `✓ ${b.dataset.model} works: replied "${r.reply}" in ${r.seconds}s.` : `✕ ${b.dataset.model}: ${r.error}`); }
   } catch (err) { pvSet(`✕ ${err.message}`); }

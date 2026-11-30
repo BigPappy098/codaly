@@ -17,8 +17,12 @@ try {
     await click('[data-pv="load-local"]'); await p.waitForTimeout(1200);
     check(`${tag}: Find models lists the server's models`, await p.locator('[data-pv-pick="local"][value="mock-model"]').count() === 1);
     await p.locator('[data-pv-pick="local"][value="mock-model"]').check();
+    await p.locator('[data-pv-model="local|mock-model"] [data-pv-use]').selectOption('limited');
+    await p.locator('[data-pv-model="local|mock-model"] [data-pv-note]').fill('only for quick summaries');
     await click('[data-pv="save-local"]'); await p.waitForTimeout(800);
     check(`${tag}: saved`, /Local models saved/.test(await p.textContent('#pv-status')));
+    const cm = (await state()).catalog.find((m) => m.id === 'local:mock-model');
+    check(`${tag}: limit + note saved for the Chief`, cm?.use === 'limited' && cm.userNote === 'only for quick summaries', JSON.stringify(cm));
     await p.waitForTimeout(500);
     await click('[data-pv="test"][data-model="local:mock-model"]');
     await p.waitForFunction(() => /works|✕/.test(document.querySelector('#pv-status')?.textContent || ''), null, { timeout: 60000 }).catch(() => {});
@@ -27,7 +31,7 @@ try {
     await click('#settings [data-close]'); await p.waitForTimeout(400);
     if (mobile) { await p.locator('#tabbar [data-view="chat"]').tap(); await p.waitForTimeout(300); }
     await click('#model-pill'); await p.waitForTimeout(300);
-    check(`${tag}: model menu groups Claude and Local`, /Claude[\s\S]*Local models[\s\S]*mock-model/.test(await p.textContent('#model-menu')));
+    check(`${tag}: model menu groups Claude and Local, shows the limit`, /Claude[\s\S]*Local models[\s\S]*mock-model[\s\S]*limited/.test(await p.textContent('#model-menu')));
     await p.keyboard.press('Escape'); await p.close();
     // reset for the next pass
     const w2 = openDb(); for (const [k, v] of backup) { if (v) w2.prepare("INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").run(k, v); else w2.prepare('DELETE FROM kv WHERE k=?').run(k); }

@@ -15,7 +15,7 @@
 - **Schedules:** recurring or one-time tasks for any agent.
 - **Automatic capacity:** runs as many agents as the machine's free memory allows, and slows down when plan usage gets high.
 - **☁ Cloud workers (optional):** the Chief can send heavy, self-contained jobs to Anthropic's cloud through a Claude Code routine, with live progress, questions and results coming straight back. A setup wizard walks you through it.
-- **AI providers:** run Claude models on your own Claude Code login (default) or an Anthropic API key, and optionally add **OpenRouter** or **local models** (Ollama, LM Studio, llama.cpp, vLLM). The Chief picks from every model you enable. Non-Claude models are experimental: Anthropic doesn't support them in Claude Code, and many are weaker at agent work.
+- **AI providers:** run Claude models on your own Claude Code login (default) or an Anthropic API key, and optionally add **OpenRouter** or **local models** (Ollama, LM Studio, llama.cpp, vLLM). You choose which models are available (and can limit any of them with a note); the Chief picks the right one for each job. Anthropic doesn't officially support non-Claude models in Claude Code.
 - **Model control** per agent (Haiku, Sonnet, Opus, Fable), with automatic fallback when a model's allowance runs out.
 - **Mobile-friendly UI:** bottom tabs, bottom sheets, pinch-zoom flow, and compact approvals.
 
@@ -69,8 +69,8 @@ Settings → 🔌 AI providers. Every agent is a Claude Code process; this choos
 |---|---|---|
 | Claude, your login (default) | Your installed Claude Code's sign-in | Uses your Claude plan |
 | Claude, API key | Anthropic API key | Billed per use |
-| OpenRouter | OpenRouter key + chosen models | Non-Claude models experimental |
-| Local | Ollama / LM Studio / custom server address + chosen models | Experimental; needs a capable model with tool use and 64k+ context |
+| OpenRouter | OpenRouter key + chosen models | Each model: use for anything, or limited, plus a note for the Chief |
+| Local | Ollama / LM Studio / custom server address + chosen models | Same per-model limits; needs models with tool use and 64k+ context |
 
 Keys stay on your machine and are never sent to the dashboard. Relay strips any API key inherited from the environment, so an agent on your login never silently bills an API account. For non-Claude models Relay points every Claude Code model slot at the chosen model and turns off Claude-only features (reasoning level, web search, pre-release betas, thinking requests).
 

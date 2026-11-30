@@ -1,7 +1,8 @@
 // AI providers. Every agent is a Claude Code process; this decides which backend it talks to.
 //   claude  : Claude models through the user's own Claude Code login (default) or an Anthropic API key
 //   openrouter / local : any model through Claude Code's gateway support (ANTHROPIC_BASE_URL).
-//     Anthropic doesn't support non-Claude models through gateways, so these are marked experimental.
+//     (Anthropic doesn't officially support non-Claude models through gateways.) The user picks which models
+//     exist and can limit each one with a note; the Chief decides which to use per job.
 // Model ids: 'haiku' | 'sonnet' | 'opus' | 'fable' for Claude; 'or:<vendor/model>' for OpenRouter; 'local:<name>' for local.
 import { spawn } from 'node:child_process';
 
@@ -29,7 +30,14 @@ export function createProviders({ kvGet, kvSet }) {
     openrouter: { enabled: false, models: [] },
     local: { enabled: false, kind: 'ollama', baseUrl: LOCAL_KINDS.ollama.baseUrl, contextTokens: 64000, models: [] },
   };
-  const cfg = () => { const c = kvGet('providers', {}); return { ...DEFAULTS, ...c, openrouter: { ...DEFAULTS.openrouter, ...c.openrouter }, local: { ...DEFAULTS.local, ...c.local } }; };
+  // a chosen model: { id, use: 'any' | 'limited', note } (older configs stored plain ids)
+  const normModels = (list) => (list || []).map((m) => (typeof m === 'string' ? { id: m, use: 'any', note: '' } : { id: String(m.id), use: m.use === 'limited' ? 'limited' : 'any', note: String(m.note || '').slice(0, 300) }));
+  const cfg = () => {
+    const c = kvGet('providers', {});
+    const out = { ...DEFAULTS, ...c, openrouter: { ...DEFAULTS.openrouter, ...c.openrouter }, local: { ...DEFAULTS.local, ...c.local } };
+    out.openrouter.models = normModels(out.openrouter.models); out.local.models = normModels(out.local.models);
+    return out;
+  };
   const secrets = () => kvGet('provider_secrets', {}); // never sent to the browser
   const hint = (s) => (s ? `…${String(s).slice(-4)}` : '');
 
@@ -43,9 +51,9 @@ export function createProviders({ kvGet, kvSet }) {
     const c = cfg(), s = secrets();
     const list = [];
     const claudeReady = c.claudeAuth === 'login' || !!s.anthropicKey;
-    if (claudeReady) for (const m of CLAUDE_MODELS) list.push({ id: m, label: CLAUDE_INFO[m].label, provider: 'claude', note: CLAUDE_INFO[m].note, experimental: false });
-    if (c.openrouter.enabled && s.openrouterKey) for (const m of c.openrouter.models) list.push({ id: `or:${m}`, label: m.split('/').pop(), provider: 'openrouter', note: `via OpenRouter (${m})`, experimental: !/^~?anthropic\//.test(m) });
-    if (c.local.enabled) for (const m of c.local.models) list.push({ id: `local:${m}`, label: m, provider: 'local', note: `local model on this computer (${LOCAL_KINDS[c.local.kind]?.label || 'local'})`, experimental: true });
+    if (claudeReady) for (const m of CLAUDE_MODELS) list.push({ id: m, label: CLAUDE_INFO[m].label, provider: 'claude', note: CLAUDE_INFO[m].note, use: 'any' });
+    if (c.openrouter.enabled && s.openrouterKey) for (const m of c.openrouter.models) list.push({ id: `or:${m.id}`, label: m.id.split('/').pop(), provider: 'openrouter', note: m.note || `via OpenRouter (${m.id})`, use: m.use, userNote: m.note });
+    if (c.local.enabled) for (const m of c.local.models) list.push({ id: `local:${m.id}`, label: m.id, provider: 'local', note: m.note || `local model on this computer (${LOCAL_KINDS[c.local.kind]?.label || 'local'})`, use: m.use, userNote: m.note });
     return list;
   }
   const isAvailable = (model) => catalog().some((m) => m.id === model);
@@ -78,13 +86,14 @@ export function createProviders({ kvGet, kvSet }) {
     return { env, model: id, gateway: true };
   }
 
+  const dedupe = (list) => [...new Map(list.map((m) => [m.id, m])).values()];
   function update(b) {
     const c = cfg(), s = secrets();
     if (['login', 'apikey'].includes(b.claudeAuth)) c.claudeAuth = b.claudeAuth;
     if (typeof b.anthropicKey === 'string') { const k = b.anthropicKey.trim(); if (k && !/^sk-ant-/.test(k)) throw new Error('That doesn\'t look like an Anthropic API key (it starts with "sk-ant-").'); if (k) s.anthropicKey = k; else if (b.anthropicKey === '') delete s.anthropicKey; }
     if (b.openrouter) {
       if (typeof b.openrouter.enabled === 'boolean') c.openrouter.enabled = b.openrouter.enabled;
-      if (Array.isArray(b.openrouter.models)) c.openrouter.models = [...new Set(b.openrouter.models.map(String).filter((m) => /^[~\w.\-]+\/[\w.:\-]+$/.test(m)))].slice(0, 30);
+      if (Array.isArray(b.openrouter.models)) c.openrouter.models = dedupe(normModels(b.openrouter.models).filter((m) => /^[~\w.\-]+\/[\w.:\-]+$/.test(m.id))).slice(0, 50);
       if (typeof b.openrouter.key === 'string' && b.openrouter.key.trim()) { const k = b.openrouter.key.trim(); if (!/^sk-or-/.test(k)) throw new Error('That doesn\'t look like an OpenRouter key (it starts with "sk-or-").'); s.openrouterKey = k; }
     }
     if (b.local) {
@@ -92,7 +101,7 @@ export function createProviders({ kvGet, kvSet }) {
       if (LOCAL_KINDS[b.local.kind]) { if (c.local.kind !== b.local.kind && !b.local.baseUrl) c.local.baseUrl = LOCAL_KINDS[b.local.kind].baseUrl; c.local.kind = b.local.kind; }
       if (typeof b.local.baseUrl === 'string' && b.local.baseUrl.trim()) { const u = new URL(b.local.baseUrl.trim()); c.local.baseUrl = `${u.protocol}//${u.host}`; }
       if (Number(b.local.contextTokens) >= 4000) c.local.contextTokens = Math.min(2_000_000, Math.round(Number(b.local.contextTokens)));
-      if (Array.isArray(b.local.models)) c.local.models = [...new Set(b.local.models.map(String).filter((m) => /^[\w.:\-\/]+$/.test(m)))].slice(0, 30);
+      if (Array.isArray(b.local.models)) c.local.models = dedupe(normModels(b.local.models).filter((m) => /^[\w.:\-\/]+$/.test(m.id))).slice(0, 50);
       if (typeof b.local.token === 'string') { if (b.local.token.trim()) s.localToken = b.local.token.trim(); else delete s.localToken; }
     }
     kvSet('providers', c); kvSet('provider_secrets', s);

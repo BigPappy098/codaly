@@ -11,7 +11,11 @@ try {
   const list = await (await fetch('http://127.0.0.1:4777/api/providers/local/models')).json();
   check('model picker lists the server\'s models', list.models?.some((m) => m.id === 'mock-model'), JSON.stringify(list).slice(0, 120));
   const cat = (await state()).catalog;
-  check('catalog offers Claude + the local model', cat.some((m) => m.id === 'sonnet') && cat.some((m) => m.id === 'local:mock-model' && m.experimental));
+  check('catalog offers Claude + the local model', cat.some((m) => m.id === 'sonnet') && cat.some((m) => m.id === 'local:mock-model' && m.use === 'any'));
+  await api('/api/providers', { local: { models: [{ id: 'mock-model', use: 'limited', note: 'only for quick summaries' }] } });
+  const lim = (await state()).catalog.find((m) => m.id === 'local:mock-model');
+  check('a model can be limited with a note for the Chief', lim?.use === 'limited' && lim.userNote === 'only for quick summaries', JSON.stringify(lim));
+  await api('/api/providers', { local: { models: ['mock-model'] } }); // plain ids still accepted
 
   // the "Test" button: one real request through Claude Code
   const t = await api('/api/providers/test', { model: 'local:mock-model' });
