@@ -68,8 +68,8 @@ const TOOLS = [
   },
   {
     name: 'ask_user',
-    description: 'Ask the human owner a question and wait for their answer. Use for decisions, missing info or anything sensitive.',
-    inputSchema: { type: 'object', properties: { question: { type: 'string' } }, required: ['question'] },
+    description: 'Ask the human owner a question and wait for their answer. Use for decisions, missing info or anything sensitive. For a password, API key or other secret set secret: true. The user gets a hidden field and the answer is never saved in the chat. Use it right away and never write it to files, logs or messages.',
+    inputSchema: { type: 'object', properties: { question: { type: 'string' }, secret: { type: 'boolean', description: 'true when asking for a password, key or other secret' } }, required: ['question'] },
   },
   {
     name: 'retire_agent',
@@ -160,7 +160,7 @@ async function runTool(name, args) {
       return `Agent ${args.agent_id} retired.`;
     }
     case 'ask_user': {
-      const { id } = await call('/internal/approvals', { kind: 'question', tool: 'ask_user', input: { question: args.question } });
+      const { id } = await call('/internal/approvals', { kind: 'question', tool: 'ask_user', input: { question: args.question, ...(args.secret ? { secret: true } : {}) } });
       const a = await waitFor(id);
       return a.status === 'answered' ? `The user answered: ${a.answer}` : 'The user dismissed the question without answering.';
     }

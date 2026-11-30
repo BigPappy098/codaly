@@ -1,6 +1,6 @@
 // Relay desktop app (Electron). Runs the Relay server in the background and shows the dashboard in a window,
 // with a menu-bar/tray icon, start-at-login, and a "new version available" notice from GitHub Releases.
-const { app, BrowserWindow, Tray, Menu, nativeImage, shell, Notification, dialog } = require('electron');
+const { app, BrowserWindow, Tray, Menu, nativeImage, shell, Notification, dialog, ipcMain } = require('electron');
 const { spawn, execFileSync } = require('node:child_process');
 const path = require('node:path');
 const fs = require('node:fs');
@@ -119,6 +119,8 @@ async function checkUpdate(manual) {
   } catch {}
 }
 
+ipcMain.handle('relay:get-login', () => app.getLoginItemSettings().openAtLogin);
+ipcMain.handle('relay:set-login', (_, on) => { app.setLoginItemSettings({ openAtLogin: on, openAsHidden: true }); refreshTray(); return app.getLoginItemSettings().openAtLogin; });
 app.whenReady().then(async () => {
   app.setAppUserModelId?.('dev.relay.app');
   await startServer();

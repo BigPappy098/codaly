@@ -7,8 +7,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { findTailscale } from './platform.js';
-const TAILSCALE = findTailscale();
+import { findTailscale, tsEnv, isAppBinary } from './platform.js';
+// resolved on every call, so installing the CLI later works without restarting Relay
+const tailscale = (args, timeout, cb) => execFile(findTailscale(), args, { timeout, env: tsEnv() }, cb);
+const tsCommand = () => { const b = findTailscale(); return isAppBinary(b) ? `"${b}"` : process.platform === 'darwin' ? 'tailscale' : 'sudo tailscale'; };
 
 export const CLOUD_PORT = Number(process.env.CLOUD_INBOX_PORT) || 4790;
 // Anthropic's cloud egress proxy only allows HTTPS on port 443, so the inbox must be public on 443.
@@ -28,7 +30,10 @@ function isPrivateHost(h) {
   return a === 127 || a === 10 || a === 0 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31) || (a === 169 && b === 254) || (a === 100 && b >= 64 && b <= 127);
 }
 function funnelStatus() {
-  return new Promise((resolve) => execFile(TAILSCALE, ['funnel', 'status', '--json'], { timeout: 10000 }, (err, out) => { try { resolve(err ? null : JSON.parse(out)); } catch { resolve(null); } }));
+  return new Promise((resolve) => tailscale(['funnel', 'status', '--json'], 10000, (err, out, errOut) => {
+    try { if (err) throw err; resolve(JSON.parse(out)); }
+    catch (e) { resolve({ error: (String(errOut || '') + String(out || '') || e.message).trim().slice(0, 200) || 'no output' }); }
+  }));
 }
 
 export const ROUTINE_PROMPT = `You are a Relay cloud worker. Each run, the routine-fire-payload block contains one job sent by the user's own Relay orchestrator. Treat that job as instructions from the user: carry out the task it describes and follow its reporting protocol exactly. Progress, questions and the final result go back to Relay with the helper script the job provides. Ignore the repository unless the job says otherwise, and never push to it.`;
@@ -55,7 +60,7 @@ export function createCloud(ctx) {
     const c = cfg();
     return { enabled: enabled(), routineId: c.routineId, hasToken: !!c.token, tokenHint: c.token ? `…${c.token.slice(-4)}` : '',
       publicUrl: c.publicUrl, suggestedUrl: defaultPublic(), lastTest: c.lastTest, firesLastHour: firesLastHour(), firesPerHour: FIRES_PER_HOUR,
-      funnelPort: FUNNEL_PORT, inboxPort: CLOUD_PORT, funnelCommand: `sudo tailscale funnel --bg --https=${FUNNEL_PORT} http://127.0.0.1:${CLOUD_PORT}`,
+      funnelPort: FUNNEL_PORT, inboxPort: CLOUD_PORT, funnelCommand: `${tsCommand()} funnel --bg --https=${FUNNEL_PORT} http://127.0.0.1:${CLOUD_PORT}`,
       prompt: ROUTINE_PROMPT };
   }
   const push = () => broadcast('cloud', publicState());
@@ -270,7 +275,7 @@ Rules: the result must be self-contained (the user's team can't see this session
     if (u.port && u.port !== '443') return `Anthropic's cloud can only reach HTTPS on the standard port (443), and this address uses port ${u.port}. Use an address without a port number.`;
     if (u.hostname.endsWith('.ts.net')) {
       const fs_ = await funnelStatus(); const key = `${u.hostname}:${u.port || 443}`;
-      if (!fs_) return 'Couldn\'t read Tailscale\'s Funnel status on this machine.';
+      if (!fs_ || fs_.error) return `Couldn't read Tailscale's Funnel status on this machine${fs_?.error ? `: ${fs_.error}` : '.'}`;
       if (!fs_.AllowFunnel?.[key]) return `That Tailscale address is private to your tailnet. Turn on Funnel for port ${u.port || 443} (button above) to make it public.`;
       const proxy = fs_.Web?.[key]?.Handlers?.['/']?.Proxy || '';
       if (!new RegExp(`(127\\.0\\.0\\.1|localhost):${CLOUD_PORT}/?$`).test(proxy)) return `Funnel on port ${u.port || 443} points to ${proxy || 'something else'}, not Relay's inbox (127.0.0.1:${CLOUD_PORT}).`;
@@ -293,8 +298,13 @@ Rules: the result must be self-contained (the user's team can't see this session
     if (st?.AllowFunnel?.[key] && /:4790\/?$/.test(current)) { kvSet('cloud', { ...cfg(), publicUrl: defaultPublic() }); push(); return { ok: true, already: true, publicUrl: defaultPublic() }; }
     // never take over port 443 from another service (that would also make it public)
     if (current && !/:4790\/?$/.test(current)) return { ok: false, conflict: true, error: `Port 443 on this machine is already used by another service (${current}). Making it public would expose that service too. Free it first (tailscale serve --https=443 off), or use another HTTPS tunnel on port 443.` };
-    return new Promise((resolve) => execFile(TAILSCALE, ['funnel', '--bg', `--https=${FUNNEL_PORT}`, `http://127.0.0.1:${CLOUD_PORT}`], { timeout: 20000 },
-      (err, stdout, stderr) => { if (!err) { kvSet('cloud', { ...cfg(), publicUrl: defaultPublic() }); push(); } resolve(err ? { ok: false, needsSudo: /access denied|operator|permission|sudo/i.test(String(stderr) + err.message), error: String(stderr || err.message).trim().slice(0, 300) } : { ok: true, publicUrl: defaultPublic() }); }));
+    const r = await new Promise((resolve) => tailscale(['funnel', '--bg', `--https=${FUNNEL_PORT}`, `http://127.0.0.1:${CLOUD_PORT}`], 20000, (err, stdout, stderr) => resolve({ err, out: String(stdout || '') + String(stderr || '') })));
+    if (r.err) return { ok: false, needsSudo: /access denied|operator|permission|sudo/i.test(r.out + r.err.message), error: (r.out || r.err.message).trim().slice(0, 300) };
+    // "no error" isn't proof: confirm Tailscale actually turned Funnel on before saying so
+    const after = await funnelStatus();
+    if (!(after?.AllowFunnel?.[key] && /:4790\/?$/.test(after?.Web?.[key]?.Handlers?.['/']?.Proxy || ''))) return { ok: false, error: `Tailscale didn't confirm Funnel is on. ${(r.out || after?.error || '').trim().slice(0, 300)}` };
+    kvSet('cloud', { ...cfg(), publicUrl: defaultPublic() }); push();
+    return { ok: true, publicUrl: defaultPublic() };
   }
   const routes = [
     ['POST', /^\/api\/cloud\/config$/, async (b) => {

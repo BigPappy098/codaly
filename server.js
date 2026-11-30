@@ -14,13 +14,13 @@ import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { createCloud } from './cloud.js';
 import { createProviders, CLAUDE_MODELS, isClaude } from './providers.js';
-import { dirs, findClaude, findChrome, findTailscale, memAvailMB as platformMemMB, nodeCommand, nodeEnv } from './platform.js';
+import { dirs, findClaude, findChrome, findTailscale, tsEnv, osLabel, macMajor, memAvailMB as platformMemMB, nodeCommand, nodeEnv } from './platform.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 4777;
 const HOST = process.env.HOST || '127.0.0.1';
 const CLAUDE = findClaude();
-const TAILSCALE = findTailscale();
+const OS_LABEL = osLabel();
 const MAX_AGENTS = Number(process.env.MAX_AGENTS) || 30;
 const AGENT_MB = 450; // rough memory cost of one agent process
 const COMPUTER_MB = { light: 300, desktop: 800 }; // rough cost of one awake computer, by mode (measured ~240 / ~760 MB)
@@ -32,10 +32,12 @@ const SHARED = path.join(WORKSPACES, '_shared');
 const PW_MCP = path.join(ROOT, 'node_modules', '@playwright', 'mcp', 'cli.js');
 const TOKEN = crypto.randomBytes(24).toString('hex');
 for (const d of [DATA, WORKSPACES, SHARED]) fs.mkdirSync(d, { recursive: true });
+// owner-only copy of this run's internal token, so local test scripts can act as an agent
+try { fs.writeFileSync(path.join(DATA, 'internal.token'), TOKEN, { mode: 0o600 }); fs.chmodSync(path.join(DATA, 'internal.token'), 0o600); } catch {}
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const run = (cmd, args, { timeout = 120000, encoding = 'utf8' } = {}) => new Promise((resolve) =>
-  execFile(cmd, args, { maxBuffer: 64e6, timeout, encoding }, (err, stdout, stderr) => resolve({ code: err ? (typeof err.code === 'number' ? err.code : 1) : 0, stdout, stderr: String(stderr || err?.message || '') })));
+const run = (cmd, args, { timeout = 120000, encoding = 'utf8', env } = {}) => new Promise((resolve) =>
+  execFile(cmd, args, { maxBuffer: 64e6, timeout, encoding, ...(env ? { env } : {}) }, (err, stdout, stderr) => resolve({ code: err ? (typeof err.code === 'number' ? err.code : 1) : 0, stdout, stderr: String(stderr || err?.message || '') })));
 
 // Browser for agents working on this machine: newest Playwright Chromium in the cache, headless.
 const HOST_CHROME = findChrome();
@@ -43,7 +45,7 @@ const HOST_CHROME = findChrome();
 // Only the machine owner's Tailscale login may use Relay remotely.
 let OWNER = process.env.RELAY_OWNER || null, REMOTE_URL = process.env.PUBLIC_URL || null;
 {
-  const r = await run(TAILSCALE, ['status', '--json'], { timeout: 8000 });
+  const r = await run(findTailscale(), ['status', '--json'], { timeout: 8000, env: tsEnv() });
   try {
     const j = JSON.parse(r.stdout);
     OWNER ||= j.User?.[j.Self?.UserID]?.LoginName || null;
@@ -490,7 +492,7 @@ YOUR COMPUTER: you have your own isolated Linux computer (Debian, Chromium, Pyth
 - Your home (/home/agent) persists between tasks. /shared is a folder shared with the whole team and the user (on the user's machine it is ${SHARED}).
 - You cannot access the user's own machine or files except through /shared. Your built-in file and shell tools are disabled. Use the workstation tools.
 - The computer sleeps when you're idle and wakes on your next task. Running programs stop then, but files remain.` : `
-YOUR COMPUTER: you work directly on the user's real machine (Linux), in your workspace directory. Treat it with care: it holds the user's real files and services.
+YOUR COMPUTER: you work directly on the user's real machine (${OS_LABEL}), in your workspace directory. Treat it with care: it holds the user's real files and services.
 - Use your normal tools (Read, Edit, Bash…). Risky ones may need the user's approval.
 - Websites: use the mcp__browser__* tools (a headless Chromium with its own profile).
 - Team shared folder: ${SHARED}.`;
@@ -869,9 +871,11 @@ function createApproval(agentId, { kind, tool, input }) {
   return { id, status: 'pending' };
 }
 const publicApproval = (r) => ({ ...r, input: JSON.parse(r.input || '{}') });
+const secretAnswers = new Map(); // approval id -> secret answer, until the agent picks it up
 function decideApproval(id, status, answer = null) {
   const r = q('SELECT * FROM approvals WHERE id=?').get(id);
   if (!r || r.status !== 'pending') return r;
+  if (answer && JSON.parse(r.input || '{}').secret) { secretAnswers.set(id, answer); setTimeout(() => secretAnswers.delete(id), 10 * 60e3); answer = '•••••• (secret, not saved)'; }
   q('UPDATE approvals SET status=?, answer=? WHERE id=?').run(status, answer, id);
   emit(r.agent_id, 'approval', { tool: r.tool, kind: r.kind, status, answer, input: JSON.parse(r.input) });
   if (running.has(r.agent_id) || getAgent(r.agent_id)?.kind === 'cloud') setStatus(r.agent_id, 'working', status === 'allowed' ? `Approved: ${r.tool}` : 'Continuing');
@@ -887,7 +891,7 @@ async function systemStatus(fresh) {
   if (!fresh && sysCache.v && now() - sysCache.at < 30000) return { ...sysCache.v, image: { ...sysCache.v.image, building: imageBuild.running, log: imageBuild.tail.slice(-6), error: imageBuild.error } };
   const [ver, auth, dock, ts] = await Promise.all([
     run(CLAUDE, ['--version'], { timeout: 15000 }), run(CLAUDE, ['auth', 'status', '--json'], { timeout: 15000 }),
-    run('docker', ['info', '--format', '{{.ServerVersion}}'], { timeout: 15000 }), run(TAILSCALE, ['version'], { timeout: 8000 }),
+    run('docker', ['info', '--format', '{{.ServerVersion}}'], { timeout: 15000 }), run(findTailscale(), ['version'], { timeout: 8000, env: tsEnv() }),
   ]);
   let a = null; try { a = JSON.parse(auth.stdout); } catch {}
   const img = dock.code === 0 ? await run('docker', ['image', 'inspect', WS_IMAGE, '--format', '{{.Size}}'], { timeout: 15000 }) : { code: 1 };
@@ -896,10 +900,20 @@ async function systemStatus(fresh) {
     claude: { installed: ver.code === 0, version: ver.stdout.trim().split(' ')[0] || null, loggedIn: !!a?.loggedIn, method: a?.authMethod || null },
     docker: { running: dock.code === 0, version: dock.stdout.trim() || null, installed: dock.code === 0 || !/ENOENT|not found/i.test(dock.stderr) },
     image: { name: WS_IMAGE, present: img.code === 0 },
-    tailscale: { installed: ts.code === 0 },
+    tailscale: { installed: ts.code === 0 && /^\d+\.\d+/.test(ts.stdout.trim()) },
+    macMajor: macMajor(),
+    dockerCredsIssue: dockerCredsIssue(),
   };
   sysCache = { at: now(), v };
   return { ...v, image: { ...v.image, building: imageBuild.running, log: imageBuild.tail.slice(-6), error: imageBuild.error } };
+}
+// A leftover Docker Desktop config ("credsStore": "desktop") breaks `docker pull` once Desktop is gone (e.g. switched to Colima)
+function dockerCredsIssue() {
+  try {
+    const c = JSON.parse(fs.readFileSync(path.join(os.homedir(), '.docker', 'config.json'), 'utf8'));
+    if (c.credsStore !== 'desktop') return false;
+    return !(process.platform === 'darwin' ? fs.existsSync('/Applications/Docker.app') : fs.existsSync('/usr/bin/docker-credential-desktop'));
+  } catch { return false; }
 }
 function buildImage() {
   if (imageBuild.running) return;
@@ -1165,6 +1179,7 @@ const routes = [
   ['POST', /^\/internal\/approvals$/, async (req, res, _, __, caller) => json(res, 200, createApproval(caller.id, await body(req)))],
   ['GET', /^\/internal\/approvals\/([\w-]+)$/, (req, res, [id]) => {
     const r = q('SELECT status, answer FROM approvals WHERE id=?').get(id);
+    if (r && secretAnswers.has(id)) { r.answer = secretAnswers.get(id); secretAnswers.delete(id); }
     json(res, r ? 200 : 404, r || { error: 'not found' });
   }],
 ];

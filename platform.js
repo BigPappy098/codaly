@@ -31,6 +31,22 @@ export function findClaude() {
   ].find(exists) || 'claude';
 }
 
+// The macOS Tailscale app binary runs as a CLI only when TERM is set; launched from Finder there is none,
+// so it silently starts its GUI instead (exit 0, no output). Always pass TERM.
+export const tsEnv = () => ({ ...process.env, TERM: process.env.TERM || 'xterm-256color' });
+export const isAppBinary = (bin) => /\.app\/Contents\/MacOS\//.test(bin);
+// Human-readable OS for agent prompts, e.g. "macOS 13 (Intel)"
+export function osLabel() {
+  if (process.platform === 'darwin') {
+    let v = ''; try { v = execFileSync('sw_vers', ['-productVersion'], { encoding: 'utf8', timeout: 3000 }).trim(); } catch {}
+    return `macOS ${v || ''}${process.arch === 'arm64' ? ' (Apple Silicon)' : ' (Intel)'}`.replace('  ', ' ');
+  }
+  return process.platform === 'win32' ? 'Windows' : 'Linux';
+}
+export function macMajor() {
+  if (process.platform !== 'darwin') return null;
+  try { return Number(execFileSync('sw_vers', ['-productVersion'], { encoding: 'utf8', timeout: 3000 }).split('.')[0]); } catch { return null; }
+}
 export function findTailscale() {
   return which('tailscale') || ['/Applications/Tailscale.app/Contents/MacOS/Tailscale', '/opt/homebrew/bin/tailscale', '/usr/local/bin/tailscale'].find(exists) || 'tailscale';
 }

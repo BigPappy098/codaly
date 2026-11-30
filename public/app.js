@@ -712,6 +712,8 @@ msg.addEventListener('input', autosize);
 msg.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !isMobile()) { e.preventDefault(); $('#composer').requestSubmit(); } });
 $('#composer').addEventListener('submit', async (e) => {
   e.preventDefault(); const text = msg.value.trim(); if (!text) return;
+  if (/\b(password|passcode|passwd|sudo pass|pw)\b\s*(is|:|=)?\s*\S{4,}|\b(sk-[a-z]{2,4}-[\w-]{16,}|ghp_\w{20,}|AKIA[0-9A-Z]{16})/i.test(text)
+    && !confirm('This looks like it contains a password or key. Messages are saved in the chat history.\n\nSafer: ask the agent to request it with a hidden field (it will ask you securely). Send anyway?')) return;
   msg.value = ''; autosize();
   if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission();
   try { await api(`/api/agents/${encodeURIComponent(S.selected)}/message`, { method: 'POST', body: { text } }); }
@@ -992,7 +994,7 @@ function renderApprovals() {
     el.className = 'ap'; el.dataset.id = a.id;
     if (a.kind === 'question') {
       el.innerHTML = `<div class="ap-h"><div class="t">◆ Question</div><div class="who2">${esc(ag?.icon)} ${esc(ag?.name)} asks</div><span class="chev">▾</span></div>
-        <div class="ap-b"><div class="q">${esc(a.input.question)}</div><textarea rows="2" placeholder="Your answer…"></textarea>
+        <div class="ap-b"><div class="q">${esc(a.input.question)}</div>${a.input.secret ? '<input type="password" class="ap-secret" autocomplete="off" placeholder="Hidden. Never saved in the chat"><small class="note">🔒 Sent to the agent once, then forgotten. Not stored in Relay.</small>' : '<textarea rows="2" placeholder="Your answer…"></textarea>'}
         <div class="acts"><button class="allow" data-d="answer">Answer</button><button class="deny" data-d="deny">Dismiss</button></div></div>`;
     } else {
       const inp = a.input || {}; const detail = inp.command || inp.file_path || inp.url || JSON.stringify(inp, null, 2);
@@ -1003,8 +1005,8 @@ function renderApprovals() {
     el.addEventListener('click', async (e) => {
       if (e.target.closest('.ap-h')) { el.classList.toggle('open'); return; }
       const b = e.target.closest('button'); if (!b) return;
-      const answer = $('textarea', el)?.value.trim();
-      if (b.dataset.d === 'answer' && !answer) return $('textarea', el).focus();
+      const field = $('textarea, .ap-secret', el); const answer = field?.value.trim();
+      if (b.dataset.d === 'answer' && !answer) return field.focus();
       el.style.opacity = '.5';
       try { await api(`/api/approvals/${a.id}`, { method: 'POST', body: { decision: b.dataset.d, answer } }); } catch (err) { toast(err.message, true); el.style.opacity = 1; }
     });
@@ -1442,9 +1444,10 @@ const SYS = { v: null, build: {} };
 const INSTALL_CLAUDE = 'curl -fsSL https://claude.ai/install.sh | bash';
 async function loadSystem(fresh) {
   try { SYS.v = await api(`/api/system${fresh ? '?fresh=1' : ''}`); } catch { return; }
+  try { if (window.relayDesktop?.getOpenAtLogin) SYS.login = await window.relayDesktop.getOpenAtLogin(); } catch {}
   renderSystemSection();
   const c = SYS.v.claude;
-  if (!c.installed || !c.loggedIn) openSetup(); else if ($('#dlg-setup').open) { $('#dlg-setup').close(); toast('Claude Code is ready. Welcome to Relay!'); }
+  if (!c.installed || !c.loggedIn) openSetup(); else if ($('#dlg-setup').open) { $('#dlg-setup').close(); toast('Claude Code is ready. Welcome to Relay!'); offerLogin(); }
 }
 const tick = (ok, optional) => `<span class="sys-dot ${ok ? 'ok' : optional ? 'opt' : 'bad'}">${ok ? '✓' : optional ? '○' : '✕'}</span>`;
 const codeLine = (cmd) => `<div class="wz-code"><code>${esc(cmd)}</code><button class="btn sm" data-copy="${esc(cmd)}">Copy</button></div>`;
@@ -1454,12 +1457,22 @@ function systemHTML() {
   return `<h3>🧰 This computer <em>Relay ${esc(v.version)}${v.desktop ? ' · app' : ''}</em></h3>
     <div class="sys-list">
       <div class="sys-row">${tick(v.claude.installed && v.claude.loggedIn)}<div><b>Claude Code</b><small>${v.claude.installed ? `${esc(v.claude.version || '')} · ${v.claude.loggedIn ? `signed in (${esc(v.claude.method || '')})` : 'not signed in'}` : 'not installed (required)'}</small></div></div>
-      <div class="sys-row">${tick(v.docker.running, true)}<div><b>Docker</b><small>${v.docker.running ? `running ${esc(v.docker.version || '')}` : v.docker.installed ? 'installed but not running. Start Docker Desktop' : 'optional: needed for agent computers (light/desktop)'}</small></div>${!v.docker.installed ? '<a class="btn sm" href="https://www.docker.com/products/docker-desktop/" target="_blank" rel="noopener">Get Docker</a>' : ''}</div>
+      <div class="sys-row">${tick(v.docker.running, true)}<div><b>Docker</b><small>${v.docker.running ? `running ${esc(v.docker.version || '')}` : v.docker.installed ? 'installed but not running. Start Docker Desktop, or run <code>colima start</code>' : 'optional: needed for agent computers (light/desktop)'}</small></div>${!v.docker.installed && !oldMac(v) ? '<a class="btn sm" href="https://www.docker.com/products/docker-desktop/" target="_blank" rel="noopener">Get Docker</a>' : ''}</div>
+      ${!v.docker.running && v.platform === 'darwin' ? `<div class="sys-help">${oldMac(v) ? `<b>Docker Desktop needs macOS 14 or newer.</b> On this Mac use <b>Colima</b> (free, lightweight). In Terminal:` : 'No Docker Desktop? <b>Colima</b> is a free, lighter alternative. In Terminal:'}${codeLine(COLIMA)}<small class="note">Needs <a href="https://brew.sh" target="_blank" rel="noopener">Homebrew</a>. Then click Check again.</small></div>` : ''}
+      ${v.dockerCredsIssue ? `<div class="sys-help warn">⚠ <b>Leftover Docker Desktop setting.</b> <code>~/.docker/config.json</code> has <code>"credsStore": "desktop"</code> but Docker Desktop isn't installed, so downloads will fail. Remove that line (or the file).</div>` : ''}
       <div class="sys-row">${tick(b.present, true)}<div><b>Agent computer image</b><small>${b.building ? 'building… (about 5–10 minutes, 2.3 GB)' : b.present ? 'ready' : b.error ? `build failed: ${esc(b.error)}` : v.docker.running ? 'not built yet' : 'needs Docker'}</small></div>${!b.present && v.docker.running && !b.building ? '<button class="btn sm primary" data-sys="build">Build</button>' : ''}</div>
       ${b.building && b.log?.length ? `<pre class="sys-log">${esc(b.log.join('\n'))}</pre>` : ''}
       <div class="sys-row">${tick(v.tailscale.installed, true)}<div><b>Tailscale</b><small>${v.tailscale.installed ? 'installed: use Relay from your phone' : 'optional: lets you use Relay from your phone'}</small></div>${!v.tailscale.installed ? '<a class="btn sm" href="https://tailscale.com/download" target="_blank" rel="noopener">Get Tailscale</a>' : ''}</div>
     </div>
+    ${v.desktop && window.relayDesktop?.setOpenAtLogin ? `<label class="sys-login"><input type="checkbox" id="sys-login" ${SYS.login ? 'checked' : ''}> <span><b>Open Relay at login</b><small>Brings your team back after a restart (scheduled tasks need Relay running).</small></span></label>` : ''}
     <div class="row-actions"><button class="btn sm" data-sys="recheck">Check again</button></div>`;
+}
+const COLIMA = 'brew install colima docker && colima start --cpu 2 --memory 4 && brew services start colima';
+const oldMac = (v) => v.platform === 'darwin' && v.macMajor && v.macMajor < 14;
+function offerLogin() {
+  if (!window.relayDesktop?.setOpenAtLogin || SYS.login) return;
+  try { if (localStorage.getItem('relay.loginAsked')) return; localStorage.setItem('relay.loginAsked', '1'); } catch {}
+  setTimeout(async () => { if (confirm('Open Relay automatically when you log in?\n\nKeeps your team and scheduled tasks running after a restart. You can change this in Settings → This computer.')) { SYS.login = await window.relayDesktop.setOpenAtLogin(true); renderSystemSection(); } }, 800);
 }
 function renderSystemSection() { const el = $('#system-section'); if (el && !el.contains(document.activeElement)) el.innerHTML = systemHTML(); }
 function openSetup() {
@@ -1485,6 +1498,7 @@ $('#settings').addEventListener('click', async (e) => {
   if (a === 'recheck') { SYS.v = null; renderSystemSection(); await loadSystem(true); }
   if (a === 'build') { SYS.build = { building: true, log: [] }; renderSystemSection(); await api('/api/system/build-image', { method: 'POST', body: {} }); }
 });
+$('#settings').addEventListener('change', async (e) => { if (e.target.id === 'sys-login') { SYS.login = await window.relayDesktop.setOpenAtLogin(e.target.checked); toast(SYS.login ? 'Relay will open at login' : 'Relay won\'t open at login'); } });
 $('#settings').addEventListener('click', async (e) => { const cp = e.target.closest('#system-section [data-copy]'); if (cp) { try { await navigator.clipboard.writeText(cp.dataset.copy); cp.textContent = 'Copied ✓'; } catch {} } });
 
 // desktop app: update notice (sent by the app when GitHub has a newer release)
