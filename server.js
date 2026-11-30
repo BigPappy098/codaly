@@ -25,6 +25,7 @@ const MAX_AGENTS = Number(process.env.MAX_AGENTS) || 30;
 const AGENT_MB = 450; // rough memory cost of one agent process
 const COMPUTER_MB = { light: 300, desktop: 800 }; // rough cost of one awake computer, by mode (measured ~240 / ~760 MB)
 const WS_IMAGE = process.env.WS_IMAGE || 'relay-workstation:1';
+const APP_VERSION = JSON.parse(fs.readFileSync(new URL('./package.json', import.meta.url))).version;
 const MAX_DEPTH = 6;
 const { data: DATA, workspaces: WORKSPACES } = dirs(ROOT);
 const SHARED = path.join(WORKSPACES, '_shared');
@@ -878,6 +879,41 @@ function decideApproval(id, status, answer = null) {
   return r;
 }
 
+// ───────────────────────── system check (first-run setup) ─────────────────────────
+// What a new install needs: Claude Code (required, signed in), Docker + the agent-computer image (optional), Tailscale (optional).
+let sysCache = { at: 0, v: null };
+const imageBuild = { running: false, tail: [], error: null };
+async function systemStatus(fresh) {
+  if (!fresh && sysCache.v && now() - sysCache.at < 30000) return { ...sysCache.v, image: { ...sysCache.v.image, building: imageBuild.running, log: imageBuild.tail.slice(-6), error: imageBuild.error } };
+  const [ver, auth, dock, ts] = await Promise.all([
+    run(CLAUDE, ['--version'], { timeout: 15000 }), run(CLAUDE, ['auth', 'status', '--json'], { timeout: 15000 }),
+    run('docker', ['info', '--format', '{{.ServerVersion}}'], { timeout: 15000 }), run(TAILSCALE, ['version'], { timeout: 8000 }),
+  ]);
+  let a = null; try { a = JSON.parse(auth.stdout); } catch {}
+  const img = dock.code === 0 ? await run('docker', ['image', 'inspect', WS_IMAGE, '--format', '{{.Size}}'], { timeout: 15000 }) : { code: 1 };
+  const v = {
+    version: APP_VERSION, platform: process.platform, arch: process.arch, desktop: !!process.versions.electron,
+    claude: { installed: ver.code === 0, version: ver.stdout.trim().split(' ')[0] || null, loggedIn: !!a?.loggedIn, method: a?.authMethod || null },
+    docker: { running: dock.code === 0, version: dock.stdout.trim() || null, installed: dock.code === 0 || !/ENOENT|not found/i.test(dock.stderr) },
+    image: { name: WS_IMAGE, present: img.code === 0 },
+    tailscale: { installed: ts.code === 0 },
+  };
+  sysCache = { at: now(), v };
+  return { ...v, image: { ...v.image, building: imageBuild.running, log: imageBuild.tail.slice(-6), error: imageBuild.error } };
+}
+function buildImage() {
+  if (imageBuild.running) return;
+  Object.assign(imageBuild, { running: true, tail: [], error: null });
+  const p = spawn('docker', ['build', '-t', WS_IMAGE, path.join(ROOT, 'workstation')], { stdio: ['ignore', 'pipe', 'pipe'] });
+  const take = (d) => { for (const l of String(d).split('\n').filter(Boolean)) imageBuild.tail.push(l.slice(0, 200)); imageBuild.tail = imageBuild.tail.slice(-40); broadcast('system-build', { building: true, log: imageBuild.tail.slice(-6) }); };
+  p.stdout.on('data', take); p.stderr.on('data', take);
+  p.on('error', (e) => { imageBuild.error = e.message; });
+  p.on('close', (code) => {
+    imageBuild.running = false; if (code) imageBuild.error = imageBuild.error || `docker build exited with code ${code}`;
+    sysCache.at = 0; broadcast('system-build', { building: false, ok: !code, error: imageBuild.error });
+  });
+}
+
 // ───────────────────────── HTTP ─────────────────────────
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
 const json = (res, code, obj) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(obj)); };
@@ -1028,6 +1064,8 @@ const routes = [
     try { if (fs.statSync(f).size > 2e6) fs.writeFileSync(f, fs.readFileSync(f, 'utf8').slice(-1e6)); } catch {}
     json(res, 200, { ok: true });
   }],
+  ['GET', /^\/api\/system$/, async (req, res, _, url) => json(res, 200, await systemStatus(url.searchParams.get('fresh') === '1'))],
+  ['POST', /^\/api\/system\/build-image$/, async (req, res) => { buildImage(); json(res, 200, { ok: true }); }],
   ['POST', /^\/api\/providers$/, async (req, res) => {
     const st = providers.update(await body(req));
     broadcast('providers', { providers: st, catalog: providers.catalog() }); json(res, 200, st);

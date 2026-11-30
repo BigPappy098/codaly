@@ -13,3 +13,4 @@ workstation/build.log
 .env
 .env.*
 tests/output/
+dist/

@@ -24,7 +24,18 @@
 - **Claude Code** installed and logged in (`claude` works in your terminal)
 - Optional: **Tailscale**, for private remote access from your phone
 
-## Run
+## Install the app (macOS)
+1. Download `Relay-x.y.z.dmg` from [Releases](../../releases), open it, and drag **Relay** into **Applications**.
+2. The app isn't signed yet, so the first time macOS says it can't verify the developer. Open **System Settings → Privacy & Security**, scroll down, and click **Open Anyway** next to Relay. After that it opens normally.
+3. Relay checks the setup on first launch: **Claude Code** must be installed and signed in (or set up an API key / OpenRouter / local models). Docker and Tailscale are optional.
+
+Relay lives in the menu bar: closing the window keeps your agents running; **Quit Relay** in the menu bar stops them. Data is kept in `~/Library/Application Support/Relay`.
+
+**Updates:** when a new release is out, Relay shows a notice with a **Download** button. Open the new `.dmg` and drag Relay into Applications to replace the old one. Your data stays put.
+
+Linux: a portable `Relay-x.y.z.AppImage` is built too. Windows builds are planned.
+
+## Run from source
 ```bash
 git clone <this repo> relay && cd relay
 npm install
@@ -99,6 +110,7 @@ mcp-team.js          MCP server giving agents team tools (create, delegate, ask,
 mcp-workstation.js   MCP server giving agents control of their computer (shell, files, screen, input)
 public/              dashboard (vanilla JS, no build step)
 workstation/         Docker image for agent computers
+desktop/             the Electron app (window, menu bar, updates)
 deploy/              systemd unit template
 tests/               end-to-end tests (Playwright)
 ```

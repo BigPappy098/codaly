@@ -1,7 +1,7 @@
 {
   "name": "relay",
   "version": "0.1.0",
-  "description": "Personal agent team dashboard powered by your local Claude Code (Max plan). Personal use only.",
+  "description": "Self-hosted agent team: a Chief of Staff that builds and runs Claude Code agents, with a live flow dashboard.",
   "type": "module",
   "private": true,
   "scripts": {
@@ -9,12 +9,96 @@
     "test:ui": "node --no-warnings tests/ui-desktop.mjs && node --no-warnings tests/ui-mobile.mjs && node --no-warnings tests/ui-workflows.mjs",
     "test:agents": "node --no-warnings tests/agents-light-computer.mjs && node --no-warnings tests/agents-workflows.mjs && node --no-warnings tests/agents-files.mjs && node --no-warnings tests/agents-bridge-chain.mjs",
     "test:cloud": "node tests/mock-routine-api.mjs & MOCK=$!; sleep 1; node --no-warnings tests/cloud-mock.mjs && node --no-warnings tests/ui-cloud-wizard.mjs; R=$?; kill $MOCK; exit $R",
-    "test:providers": "node tests/mock-gateway.mjs & GW=$!; sleep 1; node --no-warnings tests/providers-mock.mjs && node --no-warnings tests/ui-providers.mjs; R=$?; kill $GW; exit $R"
+    "test:providers": "node tests/mock-gateway.mjs & GW=$!; sleep 1; node --no-warnings tests/providers-mock.mjs && node --no-warnings tests/ui-providers.mjs; R=$?; kill $GW; exit $R",
+    "app": "electron .",
+    "icons": "node desktop/make-icons.mjs",
+    "dist:mac": "electron-builder --mac dmg --x64 --publish never",
+    "dist:linux": "electron-builder --linux AppImage --x64 --publish never",
+    "dist:win": "electron-builder --win nsis --x64 --publish never"
   },
   "engines": {
     "node": ">=22.13"
   },
   "dependencies": {
     "@playwright/mcp": "0.0.84"
+  },
+  "main": "desktop/main.cjs",
+  "author": "BigPappy098",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/BigPappy098/relay.git"
+  },
+  "build": {
+    "appId": "dev.relay.app",
+    "productName": "Relay",
+    "asar": false,
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "server.js",
+      "cloud.js",
+      "providers.js",
+      "platform.js",
+      "mcp-team.js",
+      "mcp-workstation.js",
+      "package.json",
+      "public/**",
+      "workstation/Dockerfile",
+      "workstation/start.sh",
+      "desktop/main.cjs",
+      "desktop/preload.cjs",
+      "desktop/*.png",
+      "node_modules/**",
+      "!node_modules/electron/**",
+      "!node_modules/electron-builder/**",
+      "!**/*.map"
+    ],
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "category": "public.app-category.productivity",
+      "identity": null,
+      "icon": "build/icon.png"
+    },
+    "dmg": {
+      "title": "Relay ${version}",
+      "contents": [
+        {
+          "x": 150,
+          "y": 200
+        },
+        {
+          "x": 450,
+          "y": 200,
+          "type": "link",
+          "path": "/Applications"
+        }
+      ]
+    },
+    "linux": {
+      "target": [
+        "AppImage"
+      ],
+      "category": "Utility",
+      "icon": "build/icon.png"
+    },
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "icon": "build/icon.png"
+    }
+  },
+  "devDependencies": {
+    "electron": "45.3.2",
+    "electron-builder": "26.18.1"
   }
 }

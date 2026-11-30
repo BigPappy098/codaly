@@ -148,6 +148,7 @@ function connect() {
     if (!wfById(S.wf)) switchWorkflow('main'); else { renderWfTabs(); renderGraph(); autoFrame(); }
     if ($('#dlg-wf').open && $('#dlg-wf').dataset.kind === 'menu') wfMenu(S.wf);
   });
+  es.addEventListener('system-build', (e) => { const d = JSON.parse(e.data); Object.assign(SYS.build, d); if (!d.building) loadSystem(true); else renderSystemSection(); });
   es.addEventListener('providers', (e) => { const d = JSON.parse(e.data); S.providers = d.providers; S.catalog = d.catalog; renderChatHead(); if ($('#settings').classList.contains('open') && !$('#settings').contains(document.activeElement)) renderSettings(); });
   es.addEventListener('cloud', (e) => { S.cloud = JSON.parse(e.data); if ($('#settings').classList.contains('open') && !$('#settings').contains(document.activeElement)) renderSettings(); if ($('#dlg-wf').open && $('#dlg-wf').dataset.kind === 'cloud') renderWizard(); });
   es.addEventListener('templates', (e) => { S.templates = JSON.parse(e.data); if ($('#settings').classList.contains('open')) renderSettings(); });
@@ -1034,7 +1035,8 @@ function renderSettings() {
   const userTpls = S.templates.filter((t) => !t.builtin);
   $('#settings-body').innerHTML = `
     <div class="drawer-top"><div><h2>Settings</h2><p class="note" style="margin-top:2px">Changes save instantly.</p></div><button class="icon-btn" data-close aria-label="Close">✕</button></div>
-    <section style="border:0;padding-top:0;margin-top:14px"><h3>◔ Status</h3>
+    <section id="system-section" style="border:0;padding-top:0;margin-top:14px">${systemHTML()}</section>
+    <section><h3>◔ Status</h3>
       <div class="status-grid" id="status-grid">${statusHTML()}</div>
       <div class="row-actions"><button class="btn ${S.settings.paused ? 'primary' : ''}" data-act="pause">${S.settings.paused ? '▶ Resume team' : '⏸ Pause team'}</button></div>
     </section>
@@ -1435,7 +1437,65 @@ dlgWf.addEventListener('click', async (e) => {
   }
 });
 
+// ═════════════════════════ first-run setup & this computer ═════════════════════════
+const SYS = { v: null, build: {} };
+const INSTALL_CLAUDE = 'curl -fsSL https://claude.ai/install.sh | bash';
+async function loadSystem(fresh) {
+  try { SYS.v = await api(`/api/system${fresh ? '?fresh=1' : ''}`); } catch { return; }
+  renderSystemSection();
+  const c = SYS.v.claude;
+  if (!c.installed || !c.loggedIn) openSetup(); else if ($('#dlg-setup').open) { $('#dlg-setup').close(); toast('Claude Code is ready. Welcome to Relay!'); }
+}
+const tick = (ok, optional) => `<span class="sys-dot ${ok ? 'ok' : optional ? 'opt' : 'bad'}">${ok ? '✓' : optional ? '○' : '✕'}</span>`;
+const codeLine = (cmd) => `<div class="wz-code"><code>${esc(cmd)}</code><button class="btn sm" data-copy="${esc(cmd)}">Copy</button></div>`;
+function systemHTML() {
+  const v = SYS.v; if (!v) return '<h3>🧰 This computer</h3><p class="note">Checking…</p>';
+  const b = { ...v.image, ...SYS.build };
+  return `<h3>🧰 This computer <em>Relay ${esc(v.version)}${v.desktop ? ' · app' : ''}</em></h3>
+    <div class="sys-list">
+      <div class="sys-row">${tick(v.claude.installed && v.claude.loggedIn)}<div><b>Claude Code</b><small>${v.claude.installed ? `${esc(v.claude.version || '')} · ${v.claude.loggedIn ? `signed in (${esc(v.claude.method || '')})` : 'not signed in'}` : 'not installed (required)'}</small></div></div>
+      <div class="sys-row">${tick(v.docker.running, true)}<div><b>Docker</b><small>${v.docker.running ? `running ${esc(v.docker.version || '')}` : v.docker.installed ? 'installed but not running. Start Docker Desktop' : 'optional: needed for agent computers (light/desktop)'}</small></div>${!v.docker.installed ? '<a class="btn sm" href="https://www.docker.com/products/docker-desktop/" target="_blank" rel="noopener">Get Docker</a>' : ''}</div>
+      <div class="sys-row">${tick(b.present, true)}<div><b>Agent computer image</b><small>${b.building ? 'building… (about 5–10 minutes, 2.3 GB)' : b.present ? 'ready' : b.error ? `build failed: ${esc(b.error)}` : v.docker.running ? 'not built yet' : 'needs Docker'}</small></div>${!b.present && v.docker.running && !b.building ? '<button class="btn sm primary" data-sys="build">Build</button>' : ''}</div>
+      ${b.building && b.log?.length ? `<pre class="sys-log">${esc(b.log.join('\n'))}</pre>` : ''}
+      <div class="sys-row">${tick(v.tailscale.installed, true)}<div><b>Tailscale</b><small>${v.tailscale.installed ? 'installed: use Relay from your phone' : 'optional: lets you use Relay from your phone'}</small></div>${!v.tailscale.installed ? '<a class="btn sm" href="https://tailscale.com/download" target="_blank" rel="noopener">Get Tailscale</a>' : ''}</div>
+    </div>
+    <div class="row-actions"><button class="btn sm" data-sys="recheck">Check again</button></div>`;
+}
+function renderSystemSection() { const el = $('#system-section'); if (el && !el.contains(document.activeElement)) el.innerHTML = systemHTML(); }
+function openSetup() {
+  const v = SYS.v; const c = v.claude;
+  $('#setup-body').innerHTML = `<div class="dlg-head"><div><h2>Welcome to Relay</h2><p>Relay runs a team of AI agents on <b>your own Claude Code</b>. One thing to set up first:</p></div></div>
+    <ol class="wz-steps-list">
+      ${!c.installed ? `<li><b>Install Claude Code.</b> Open Terminal and run:${codeLine(INSTALL_CLAUDE)}<small class="note">Or see <a href="https://code.claude.com/docs/en/setup" target="_blank" rel="noopener">the official setup guide</a>.</small></li>` : '<li class="done">Claude Code is installed ✓</li>'}
+      <li><b>Sign in.</b> In Terminal run <code>claude</code> and follow the sign-in steps (your Claude plan), or set Relay to use an API key, OpenRouter or local models in Settings → AI providers.</li>
+    </ol>
+    <div class="wz-box">Relay drives your own Claude Code. Your usage counts toward your plan, and your plan's terms apply.</div>
+    <div class="dlg-foot"><button class="btn ghost-btn" data-setup="later">Set up providers instead</button><button class="btn primary" data-setup="check">Check again</button></div>`;
+  if (!$('#dlg-setup').open) $('#dlg-setup').showModal();
+}
+$('#dlg-setup').addEventListener('click', async (e) => {
+  const cp = e.target.closest('[data-copy]'); if (cp) { try { await navigator.clipboard.writeText(cp.dataset.copy); cp.textContent = 'Copied ✓'; } catch {} return; }
+  const a = e.target.closest('[data-setup]')?.dataset.setup; if (!a) return;
+  if (a === 'check') { e.target.textContent = 'Checking…'; await loadSystem(true); if ($('#dlg-setup').open) e.target.textContent = 'Check again'; }
+  if (a === 'later') { $('#dlg-setup').close(); openSettings(); setTimeout(() => $('#providers-section')?.scrollIntoView({ behavior: 'smooth' }), 300); }
+});
+$('#dlg-setup').addEventListener('cancel', (e) => { if (!SYS.v?.claude?.installed) e.preventDefault(); });
+$('#settings').addEventListener('click', async (e) => {
+  const a = e.target.closest('[data-sys]')?.dataset.sys; if (!a) return;
+  if (a === 'recheck') { SYS.v = null; renderSystemSection(); await loadSystem(true); }
+  if (a === 'build') { SYS.build = { building: true, log: [] }; renderSystemSection(); await api('/api/system/build-image', { method: 'POST', body: {} }); }
+});
+$('#settings').addEventListener('click', async (e) => { const cp = e.target.closest('#system-section [data-copy]'); if (cp) { try { await navigator.clipboard.writeText(cp.dataset.copy); cp.textContent = 'Copied ✓'; } catch {} } });
+
+// desktop app: update notice (sent by the app when GitHub has a newer release)
+window.addEventListener('relay-update', (e) => {
+  const u = e.detail || {}; const bar = $('#update-bar');
+  bar.innerHTML = `<span>⬆ Relay ${esc(u.version)} is available.</span><a class="btn sm primary" href="${esc(u.url)}" target="_blank" rel="noopener">Download</a><span class="note" style="margin:0">Then drag the new Relay into Applications to replace this one.</span><button class="icon-btn" aria-label="Dismiss">✕</button>`;
+  bar.hidden = false; $('button', bar).onclick = () => (bar.hidden = true);
+});
+
 // ═════════════════════════ boot ═════════════════════════
+if (window.relayDesktop?.platform === 'darwin') document.body.classList.add('mac-app'); // room for the window buttons; top bar drags the window
 setView(isMobile() ? store.get('relay.view', 'chat') : 'chat');
 $('#tabbar').addEventListener('click', () => store.set('relay.view', S.view));
-load().then(connect).catch((e) => toast('Could not reach Relay: ' + e.message, true));
+load().then(() => { connect(); loadSystem(false); }).catch((e) => toast('Could not reach Relay: ' + e.message, true));
