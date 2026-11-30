@@ -1,14 +1,14 @@
-/* ───────────────────────── Relay theme ───────────────────────── */
+/* ───────────────────────── Codaly theme: bone + lime on night ───────────────────────── */
 :root{
   --bg:#05060a; --bg-2:#080a11;
   --glass:rgba(13,15,23,.72); --glass-2:rgba(18,21,32,.86); --solid:#0d1018;
   --card:#11141f; --card-2:#161a28; --card-3:#1c2132;
   --line:rgba(255,255,255,.065); --line-2:rgba(255,255,255,.11); --line-3:rgba(255,255,255,.18);
-  --text:#eef0f7; --text-2:#c6cbdb; --muted:#8a90a6; --dim:#5a6077;
-  --lime:#c4ff4d; --lime-2:#9be83a; --cyan:#38e0ff; --violet:#8b6bff; --amber:#ffb547; --rose:#ff5c7a; --mint:#3ee6a8; --gold:#ffd27a;
-  --brand:linear-gradient(135deg,var(--lime),var(--cyan));
+  --text:#f2f0e6; --text-2:#d2d0c5; --muted:#8f8e97; --dim:#5e5e69; --bone:#f2f0e6;
+  --lime:#c4ff4d; --lime-2:#9be83a; --cyan:#38e0ff; --violet:#7b5cff; --amber:#ffb547; --rose:#ff5c7a; --mint:#3ee6a8; --gold:#ffd27a;
+  --brand:linear-gradient(135deg,#dcff8a,var(--lime) 55%,#b2f03a);
   --r-xl:22px; --r-lg:18px; --r:14px; --r-sm:10px; --r-xs:7px;
-  --display:'Space Grotesk',system-ui,sans-serif; --body:'Inter',system-ui,sans-serif; --mono:'JetBrains Mono',ui-monospace,monospace;
+  --display:'Bricolage Grotesque','Inter',system-ui,sans-serif; --body:'Inter',system-ui,sans-serif; --mono:'JetBrains Mono',ui-monospace,monospace;
   --ease:cubic-bezier(.2,.8,.2,1); --spring:cubic-bezier(.2,1.35,.35,1);
   --top:64px; --tabbar:0px; --wft:52px;
   --safe-b:env(safe-area-inset-bottom,0px); --safe-t:env(safe-area-inset-top,0px);
@@ -19,7 +19,7 @@ html,body{height:100%}
 body{background:var(--bg);color:var(--text);font:14px/1.5 var(--body);overflow:hidden;-webkit-font-smoothing:antialiased;overscroll-behavior:none}
 button,input,textarea,select{font:inherit;color:inherit}
 button{cursor:pointer;background:none;border:0;touch-action:manipulation}
-a{color:var(--cyan)}
+a{color:var(--lime)}
 ::selection{background:color-mix(in srgb,var(--lime) 35%,transparent)}
 ::-webkit-scrollbar{width:8px;height:8px}::-webkit-scrollbar-thumb{background:#ffffff14;border-radius:8px}::-webkit-scrollbar-track{background:transparent}
 :focus-visible{outline:2px solid var(--lime);outline-offset:2px;border-radius:6px}
@@ -29,16 +29,16 @@ a{color:var(--cyan)}
 .bg{position:fixed;inset:0;z-index:0;pointer-events:none;overflow:hidden;background:radial-gradient(120% 80% at 50% -10%,#0d1122 0%,var(--bg) 60%)}
 .bg i{position:absolute;width:70vmax;height:70vmax;border-radius:50%;filter:blur(110px);opacity:.13;animation:drift 32s ease-in-out infinite alternate;will-change:transform}
 .bg i:nth-child(1){background:var(--violet);left:-25vmax;top:-30vmax}
-.bg i:nth-child(2){background:var(--cyan);right:-30vmax;top:5vh;animation-delay:-11s;opacity:.08}
+.bg i:nth-child(2){background:var(--bone);right:-30vmax;top:5vh;animation-delay:-11s;opacity:.08}
 .bg i:nth-child(3){background:var(--lime);left:20vw;bottom:-55vmax;animation-delay:-21s;opacity:.06}
 @keyframes drift{to{transform:translate(7vmax,5vmax) scale(1.12)}}
 
 /* ───────────────────────── top bar ───────────────────────── */
 .topbar{position:relative;z-index:5;height:var(--top);padding:0 18px;display:flex;align-items:center;gap:18px;border-bottom:1px solid var(--line);background:linear-gradient(180deg,#0a0c14f2,#07080ee6);backdrop-filter:blur(18px) saturate(1.2)}
 .brand{display:flex;align-items:center;gap:11px;min-width:0}
-.logo{width:34px;height:34px;flex:none;filter:drop-shadow(0 0 14px #c4ff4d38)}
+.logo{width:30px;height:31px;flex:none;filter:drop-shadow(0 0 14px #c4ff4d30)}
 .brand-text{display:flex;flex-direction:column;line-height:1.1}
-.brand-text b{font:700 17px var(--display);letter-spacing:.24em}
+.brand-text b{font:700 21px/1 var(--display);letter-spacing:-.025em;color:var(--bone)}
 .brand-text small{font:500 9.5px var(--mono);letter-spacing:.16em;text-transform:uppercase;color:var(--dim)}
 .view-title{display:none;font:600 18px var(--display)}
 .hud{display:flex;gap:6px;margin:0 auto}
@@ -284,7 +284,7 @@ a{color:var(--cyan)}
 .seg button.on[data-v=trusted]{color:var(--mint)}.seg button.on[data-v=fable]{color:var(--gold)}
 .kv{display:grid;grid-template-columns:auto 1fr;gap:5px 14px;margin-top:12px;font:12px var(--mono);color:var(--muted)}
 .kv b{color:var(--text);font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.kv a{color:var(--cyan)}
+.kv a{color:var(--lime)}
 .tools-allowed{display:flex;flex-wrap:wrap;gap:6px}
 .tools-allowed span{font:11.5px var(--mono);padding:4px 8px;border-radius:7px;background:#3ee6a814;color:var(--mint);display:flex;gap:6px;align-items:center}
 .tools-allowed button{color:var(--muted)}

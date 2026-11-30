@@ -1,5 +1,5 @@
 // Click through the cloud-worker setup wizard (desktop + phone) against tests/mock-routine-api.mjs.
-// Relay must run with RELAY_CLOUD_API=http://127.0.0.1:4799. No AI usage.
+// Codaly must run with RELAY_CLOUD_API=http://127.0.0.1:4799. No AI usage.
 import { backupCloudSettings, api, state, check, finish, launch, OUT, BASE } from './lib.mjs';
 const before = (await state()).cloud;
 const restoreCloud = backupCloudSettings();
@@ -24,7 +24,7 @@ try {
     await p.screenshot({ path: `${OUT}/wizard-${tag}-1.png` });
     await click('[data-wz="next"]'); await p.waitForTimeout(300);
     const steps = await p.textContent('#dlg-wf-body');
-    check(`${tag}: routine steps include prompt, Full network, no connectors, API token`, /Relay cloud worker/.test(steps) && /Full/.test(steps) && /Connectors: remove them all/.test(steps) && /no environment variables or secrets/.test(steps) && /The token appears once it/.test(steps) && /Sonnet/.test(steps) && /from <b>Schedule<\/b> to|from Schedule to/.test(steps) && /Don't leave it on/.test(steps));
+    check(`${tag}: routine steps include prompt, Full network, no connectors, API token`, /Codaly cloud worker/.test(steps) && /Full/.test(steps) && /Connectors: remove them all/.test(steps) && /no environment variables or secrets/.test(steps) && /The token appears once it/.test(steps) && /Sonnet/.test(steps) && /from <b>Schedule<\/b> to|from Schedule to/.test(steps) && /Don't leave it on/.test(steps));
     await p.screenshot({ path: `${OUT}/wizard-${tag}-2.png` });
     await click('[data-wz="next"]'); await p.waitForTimeout(300);
     await p.fill('#wz-routine', 'trig_nope'); await p.fill('#wz-token', 'not-a-token');

@@ -1,5 +1,5 @@
-// Shared helpers for Relay's end-to-end tests.
-// UI tests drive a real browser (Playwright's Chromium); agent tests talk to a running Relay.
+// Shared helpers for Codaly's end-to-end tests.
+// UI tests drive a real browser (Playwright's Chromium); agent tests talk to a running Codaly.
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';

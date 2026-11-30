@@ -1,4 +1,4 @@
-// Relay: personal agent-team orchestrator.
+// Codaly: personal agent-team orchestrator.
 // Every agent is a real, local Claude Code process (`claude -p`) running on your own plan.
 // Agents work either on their own isolated computer (Docker desktop + browser) or directly on this machine.
 // Personal use only: binds to localhost; remote access goes through Tailscale with an owner check.
@@ -43,7 +43,7 @@ const run = (cmd, args, { timeout = 120000, encoding = 'utf8', env } = {}) => ne
 // Browser for agents working on this machine: newest Playwright Chromium in the cache, headless.
 const HOST_CHROME = findChrome();
 
-// Only the machine owner's Tailscale login may use Relay remotely.
+// Only the machine owner's Tailscale login may use Codaly remotely.
 let OWNER = process.env.RELAY_OWNER || null, REMOTE_URL = process.env.PUBLIC_URL || null;
 {
   const r = await run(findTailscale(), ['status', '--json'], { timeout: 8000, env: tsEnv() });
@@ -115,7 +115,7 @@ const DEFAULT_SETTINGS = {
   maxComputers: 8,       // ceiling on computers awake at once
   computerMemMB: 1200,   // memory cap per computer
   idleMinutes: 10,       // sleep a computer after this long idle
-  throttle5h: 90,        // % of 5-hour usage where Relay drops to one agent at a time
+  throttle5h: 90,        // % of 5-hour usage where Codaly drops to one agent at a time
   throttleWeek: 97,      // same for the weekly limit
 };
 const SETTING_RANGES = { reserveMB: [300, 8000], maxParallel: [1, 20], maxComputers: [1, 12], computerMemMB: [512, 8192], idleMinutes: [1, 240], throttle5h: [10, 100], throttleWeek: [10, 100] };
@@ -505,7 +505,7 @@ YOUR COMPUTER: you work directly on the user's real machine (${OS_LABEL}), in yo
 - Websites: use the mcp__browser__* tools (a headless Chromium with its own profile).
 - Team shared folder: ${SHARED}.`;
   const common = `
-You are part of "Relay", a personal team of AI agents working for one human (the user). Each agent is its own Claude Code session. The user watches everything live on a dashboard.
+You are part of "Codaly", a personal team of AI agents working for one human (the user). Each agent is its own Claude Code session. The user watches everything live on a dashboard.
 You belong to the "${wf.name}" workflow. Workflows are separate teams: you can only see and work with agents in your own workflow.
 ${computer}
 
@@ -528,7 +528,7 @@ You are the CHIEF OF STAFF. The user talks to you directly. Your job:
 1. Understand what the user wants. Handle quick things yourself.
 2. For bigger or parallel work, build the team you need: create specialist agents with create_agent (reuse existing ones first), then delegate_task to them. Run independent work in parallel: create all the agents you need, then issue every independent delegate_task call together in ONE message (parallel tool calls), not one per turn, so they all start at the same moment.
    Pick each agent's computer with create_agent's "computer": "light" (default: its own sandboxed computer with a headless browser; best for web work, research and code), "desktop" (the same, plus a full desktop the user can watch; only for GUI apps, or when the user must log in or watch), or "host" (the user's real machine; only when the job needs the user's local files, apps or services).
-   Agents and computers share this machine's memory. Relay runs as many as fit and queues the rest, so a few capable agents beat many.
+   Agents and computers share this machine's memory. Codaly runs as many as fit and queues the rest, so a few capable agents beat many.
 3. For recurring work ("every morning…", "check weekly…"), use schedule_task.
 ${cloud?.enabled() ? `   ☁ CLOUD: for heavy, long or parallel self-contained work (big research sweeps, scraping, data crunching, builds), create an agent with create_agent computer: "cloud" (give it a name for the job, e.g. "Vacuum research") and delegate_task to it. It runs on Anthropic's cloud (4 CPU, 16 GB, Chrome, full internet) instead of this machine, starts fresh (no memory), can't see your team or the user's files, and retires itself when its job is done. Give complete instructions and say which files to send back. Several can run at once (limit ${cloud.publicState().firesPerHour} jobs/hour). Its usage counts against the user's plan. Don't create one unless the work needs it.` : ''}
 ${links.length ? `   BRIDGES: you can hand work to these other workflows' Chiefs with mcp__team__message_workflow (asynchronous; the result comes back to you like a delegated task):\n${links.map((w) => `     - ${w.id}: ${w.icon} ${w.name}`).join('\n')}\n   Use them when the work belongs to that workflow. Don't use them for things your own team can do.` : '   This workflow has no bridges to other workflows, so it works alone.'}
@@ -999,7 +999,7 @@ async function body(req) {
   return s ? JSON.parse(s) : {};
 }
 
-// Who may talk to Relay: direct localhost, or the owner's own Tailscale login via `tailscale serve`.
+// Who may talk to Codaly: direct localhost, or the owner's own Tailscale login via `tailscale serve`.
 function authorized(req) {
   const viaProxy = 'x-forwarded-for' in req.headers || 'tailscale-user-login' in req.headers;
   if (!viaProxy) return ['127.0.0.1', 'localhost'].includes((req.headers.host || '').replace(/:\d+$/, ''));
@@ -1185,7 +1185,7 @@ const routes = [
           : { title: c.name, kind: 'custom', command: parts[0], cmdArgs: parts.slice(1), fields: kv.map(([k]) => ({ key: `env:${k}`, label: k, secret: true, required: true })) };
         b.values = Object.fromEntries(kv.map(([k, v]) => [isUrl ? `header:${k}` : `env:${k}`, v]));
       } else entry = connectors.normalize(b.server);
-      if (!entry) throw new Error('Relay can\'t run this connector (no supported package or URL).');
+      if (!entry) throw new Error('Codaly can\'t run this connector (no supported package or URL).');
       const it = connectors.install(entry, b.values || {}, { custom: !!b.custom });
       pushConnectors(); json(res, 200, { ok: true, id: it.id, test: await connectors.test(it.id) });
     } catch (e) { json(res, 400, { error: e.message }); }
@@ -1320,7 +1320,7 @@ const server = http.createServer(async (req, res) => {
       caller = getAgent(req.headers['x-relay-agent']);
       if (!caller) return json(res, 403, { error: 'unknown agent' });
     } else {
-      if (!authorized(req)) return json(res, 403, { error: 'Relay only answers to its owner.' });
+      if (!authorized(req)) return json(res, 403, { error: 'Codaly only answers to its owner.' });
       // Block cross-site form posts: mutations must carry our custom header (forces a CORS preflight).
       if (req.method !== 'GET' && url.pathname.startsWith('/api/') && req.headers['x-relay'] !== '1') return json(res, 403, { error: 'missing x-relay header' });
     }
@@ -1369,7 +1369,7 @@ function pipeUpgrade(req, socket, head, port, p) {
 server.requestTimeout = 0;
 await syncWorkstations();
 server.listen(PORT, HOST, () => {
-  console.log(`\n  ⟡ Relay is live → http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`);
+  console.log(`\n  ⟡ Codaly is live → http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`);
   console.log(`    owner (Tailscale): ${OWNER || 'unknown: remote access disabled'}`);
   console.log(`    capacity: automatic (keeps ${settings.reserveMB} MB free) · computers sleep after ${settings.idleMinutes} min idle · host browser: ${HOST_CHROME ? 'yes' : 'not found'}\n`);
   pump();

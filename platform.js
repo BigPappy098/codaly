@@ -12,8 +12,8 @@ const which = (name) => {
   return null;
 };
 
-// Where Relay keeps its database and agent workspaces. The desktop app passes its own folder
-// (~/Library/Application Support/Relay); a source checkout keeps using ./data and ./workspaces.
+// Where Codaly keeps its database and agent workspaces. The desktop app passes its own folder
+// (~/Library/Application Support/Codaly); a source checkout keeps using ./data and ./workspaces.
 export function dirs(root) {
   const base = process.env.RELAY_HOME || null;
   return {
@@ -89,7 +89,7 @@ export function memAvailMB() {
   return mb;
 }
 
-// How to run Relay's helper scripts (MCP servers). Inside the desktop app process.execPath is Electron,
+// How to run Codaly's helper scripts (MCP servers). Inside the desktop app process.execPath is Electron,
 // which behaves as plain Node when ELECTRON_RUN_AS_NODE is set.
 export const nodeCommand = process.execPath;
 export const nodeEnv = process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {};

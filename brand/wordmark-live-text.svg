@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 527 240" width="527" height="240">
+<title>Codaly wordmark</title>
+<defs>
+    <path id="cd-oval" fill-rule="evenodd" d="M58 21a31 39 0 1 1 0 78a31 39 0 1 1 0-78zm0 11a13 28 0 1 0 0 56a13 28 0 1 0 0-56z"/>
+    <clipPath id="cd-left"><rect width="56" height="120"/></clipPath>
+    <clipPath id="cd-right"><rect x="60" width="60" height="120"/></clipPath>
+  </defs>
+<rect width="527" height="240" fill="#05060A"/>
+<g transform="translate(-1.5 38.2) scale(1.5)">
+  <g fill="#F2F0E6">
+    <use href="#cd-oval" clip-path="url(#cd-left)"/>
+    <path d="M56 15.08A31 39 0 0 1 60 15.08V98.92A31 39 0 0 1 56 98.92Z"/>
+    <rect x="17" y="56" width="39" height="8"/>
+  </g>
+  <g fill="#C4FF4D">
+    <use href="#cd-oval" clip-path="url(#cd-right)" transform="translate(0 -6)"/>
+    <rect x="60" y="56" width="39" height="8"/>
+  </g>
+</g>
+<!-- Live text: needs Bricolage Grotesque (Google Fonts) -->
+<text x="178" y="158" font-family="'Bricolage Grotesque', sans-serif" font-weight="700" font-size="104" letter-spacing="-2.60" fill="#F2F0E6">Codaly</text>
+</svg>

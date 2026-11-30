@@ -1,4 +1,4 @@
-# Relay workstation: an isolated Linux desktop + browser for one agent.
+# Codaly workstation: an isolated Linux desktop + browser for one agent.
 FROM debian:bookworm-slim
 ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8 DISPLAY=:1
 RUN apt-get update && apt-get install -y --no-install-recommends \

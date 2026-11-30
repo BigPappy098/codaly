@@ -1,5 +1,5 @@
 // End-to-end test of cloud workers against tests/mock-routine-api.mjs (no real cloud, no AI usage).
-// Relay must run with RELAY_CLOUD_API=http://127.0.0.1:4799 for this test.
+// Codaly must run with RELAY_CLOUD_API=http://127.0.0.1:4799 for this test.
 import { backupCloudSettings, api, state, sleep, waitFor, check, finish, BASE, sandbox } from './lib.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -40,7 +40,7 @@ try {
   check('creating a cloud worker on demand works', cw?.kind === 'cloud');
   const job = await waitFor(async () => (await state()).tasks.find((t) => t.agent_id === cw.id)?.id, 10000);
   const q = await waitFor(async () => (await state()).approvals.find((a) => a.agent_id === cw.id), 60000);
-  check('cloud worker asked a question in Relay', !!q && /appendix/.test(q.input.question));
+  check('cloud worker asked a question in Codaly', !!q && /appendix/.test(q.input.question));
   const mid = (await state()).agents.find((a) => a.id === cw.id);
   check('cloud worker shows as needing you', mid.status === 'waiting');
   await api(`/api/approvals/${q.id}`, { decision: 'answer', answer: 'Yes, include it' });

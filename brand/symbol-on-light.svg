@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="480" height="480">
+  <title>Codaly symbol: Landed Step (on light)</title>
+  <!-- Engraved oval (rx 31, ry 39) split at a thin 4-unit stem. Bone left half; lime right half stepped up 6.
+       The stem has no overshoot: its top follows the lime half's outer curve, its bottom the bone half's.
+       Short level arms overshoot the oval by 10. Flat fills only. -->
+  <defs>
+    <path id="cd-oval" fill-rule="evenodd" d="M58 21a31 39 0 1 1 0 78a31 39 0 1 1 0-78zm0 11a13 28 0 1 0 0 56a13 28 0 1 0 0-56z"/>
+    <clipPath id="cd-left"><rect width="56" height="120"/></clipPath>
+    <clipPath id="cd-right"><rect x="60" width="60" height="120"/></clipPath>
+  </defs>
+  <g fill="#0B0D16">
+    <use href="#cd-oval" clip-path="url(#cd-left)"/>
+    <path d="M56 15.08A31 39 0 0 1 60 15.08V98.92A31 39 0 0 1 56 98.92Z"/>
+    <rect x="17" y="56" width="39" height="8"/>
+  </g>
+  <g fill="#7A57FF">
+    <use href="#cd-oval" clip-path="url(#cd-right)" transform="translate(0 -6)"/>
+    <rect x="60" y="56" width="39" height="8"/>
+  </g>
+</svg>

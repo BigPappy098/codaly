@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>Codaly macOS app icon</title>
+  <defs>
+    <linearGradient id="ai-bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#141A33"/>
+      <stop offset="1" stop-color="#05060A"/>
+    </linearGradient>
+    <path id="cd-oval" fill-rule="evenodd" d="M58 21a31 39 0 1 1 0 78a31 39 0 1 1 0-78zm0 11a13 28 0 1 0 0 56a13 28 0 1 0 0-56z"/>
+    <clipPath id="cd-left"><rect width="56" height="120"/></clipPath>
+    <clipPath id="cd-right"><rect x="60" width="60" height="120"/></clipPath>
+  </defs>
+  <!-- Tile: 824 px rounded square, 100 px margin, r = 185 -->
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#ai-bg)"/>
+  <rect x="101" y="101" width="822" height="822" rx="184" fill="none" stroke="#FFFFFF" stroke-opacity=".07" stroke-width="2"/>
+  <!-- Mark: symbol.svg geometry (120-unit grid) at 5.6x, centred on its bounds (x 17-99, y 15-99) -->
+  <g transform="translate(187.2 192.8) scale(5.6)">
+    <g fill="#F2F0E6">
+      <use href="#cd-oval" clip-path="url(#cd-left)"/>
+      <path d="M56 15.08A31 39 0 0 1 60 15.08V98.92A31 39 0 0 1 56 98.92Z"/>
+      <rect x="17" y="56" width="39" height="8"/>
+    </g>
+    <g fill="#C4FF4D">
+      <use href="#cd-oval" clip-path="url(#cd-right)" transform="translate(0 -6)"/>
+      <rect x="60" y="56" width="39" height="8"/>
+    </g>
+  </g>
+</svg>

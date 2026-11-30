@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Minimal stdio MCP server that gives each Claude Code agent its "team" tools.
-// It talks back to the Relay orchestrator over localhost HTTP.
+// It talks back to the Codaly orchestrator over localhost HTTP.
 import readline from 'node:readline';
 
 const URL_BASE = process.env.RELAY_URL;

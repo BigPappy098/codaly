@@ -13,14 +13,14 @@ try {
   const win = await app.firstWindow();
   await win.waitForLoadState('domcontentloaded'); await win.waitForTimeout(3500);
   const url = win.url();
-  check('app window loads the dashboard from its own background server', /^http:\/\/127\.0\.0\.1:\d+\/$/.test(url) && (await win.title()) === 'Relay', url);
+  check('app window loads the dashboard from its own background server', /^http:\/\/127\.0\.0\.1:\d+\/$/.test(url) && (await win.title()) === 'Codaly', url);
   check('dashboard knows it is inside the desktop app', await win.evaluate(() => !!window.relayDesktop?.isDesktop));
-  check('data kept in the app folder, not the source folder', fs.existsSync(path.join(home, 'data', 'relay.db')) && fs.existsSync(path.join(home, 'relay.log')));
+  check('data kept in the app folder, not the source folder', fs.existsSync(path.join(home, 'data', 'relay.db')) && fs.existsSync(path.join(home, 'codaly.log')));
   const sys = await win.evaluate(async () => (await fetch('/api/system?fresh=1')).json());
   check('app finds Claude Code and Docker', sys.claude.installed && sys.docker.running && sys.desktop === true, JSON.stringify({ claude: sys.claude.installed, docker: sys.docker.running, desktop: sys.desktop }));
-  await win.evaluate(() => window.dispatchEvent(new CustomEvent('relay-update', { detail: { version: '9.9.9', url: 'https://example.com/Relay.dmg' } })));
+  await win.evaluate(() => window.dispatchEvent(new CustomEvent('relay-update', { detail: { version: '9.9.9', url: 'https://example.com/Codaly.dmg' } })));
   await win.waitForTimeout(300);
-  check('update notice shows a Download button', /Relay 9\.9\.9 is available/.test(await win.textContent('#update-bar')));
+  check('update notice shows a Download button', /Codaly 9\.9\.9 is available/.test(await win.textContent('#update-bar')));
   await win.screenshot({ path: `${OUT}/app-window.png` });
   const port = new URL(url).port;
   await app.evaluate(({ app }) => app.quit());

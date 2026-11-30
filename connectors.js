@@ -2,7 +2,7 @@
 //
 // Three sources:
 //   account: connectors on the user's Claude account (claude.ai → Settings → Connectors) and their own Claude Code MCP
-//            servers. Claude Code loads these for every run, so Relay switches them OFF per agent unless granted.
+//            servers. Claude Code loads these for every run, so Codaly switches them OFF per agent unless granted.
 //   library: servers from the official MCP Registry (registry.modelcontextprotocol.io), installed with the user's keys.
 //   custom:  a command or URL the user adds by hand.
 //
@@ -193,7 +193,7 @@ export function createConnectors({ kvGet, kvSet, claudeBin, cwd, env }) {
           const jsons = /event-stream/.test(r.headers.get('content-type') || '') ? text.split('\n').filter((l) => l.startsWith('data:')).map((l) => { try { return JSON.parse(l.slice(5)); } catch { return null; } }).filter(Boolean) : text ? [JSON.parse(text)] : [];
           return { msg: jsons.find((x) => x.id === msg.id), sid: sidOut };
         };
-        if (spec.type === 'sse') return { ok: true, tools: [], note: 'Older SSE connector: added, but Relay can only test it during a run.' };
+        if (spec.type === 'sse') return { ok: true, tools: [], note: 'Older SSE connector: added, but Codaly can only test it during a run.' };
         const a = await post(init);
         if (a.msg?.error) return { ok: false, error: a.msg.error.message };
         await fetch(spec.url, { method: 'POST', headers: { ...h, ...(a.sid ? { 'mcp-session-id': a.sid } : {}) }, body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }), signal: AbortSignal.timeout(10000) }).catch(() => {});

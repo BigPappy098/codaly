@@ -5,7 +5,7 @@ import readline from 'node:readline';
 import { spawn } from 'node:child_process';
 
 const C = process.env.RELAY_CONTAINER;
-// Ask Relay to wake this agent's computer (boots it on first use), optionally switching its mode.
+// Ask Codaly to wake this agent's computer (boots it on first use), optionally switching its mode.
 async function wake(mode) {
   const r = await fetch(`${process.env.RELAY_URL}/internal/computer`, { method: 'POST',
     headers: { 'content-type': 'application/json', 'x-relay-token': process.env.RELAY_TOKEN, 'x-relay-agent': process.env.RELAY_AGENT_ID }, body: JSON.stringify(mode ? { mode } : {}) });

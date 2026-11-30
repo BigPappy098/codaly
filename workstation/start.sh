@@ -1,5 +1,5 @@
 #!/bin/bash
-# Relay agent computer.
+# Codaly agent computer.
 #   RELAY_MODE=light   (default) headless Chromium only, no desktop, about 1/3 the memory
 #   RELAY_MODE=desktop full desktop :1 → VNC → noVNC (6080), headed Chromium
 # Both modes share the same Chromium profile (~/.chromium), so logins carry over.

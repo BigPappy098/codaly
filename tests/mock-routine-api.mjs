@@ -1,5 +1,5 @@
-// Stand-in for Anthropic's routine "fire" endpoint, for testing Relay's cloud workers without a real routine.
-// It behaves like a cloud session that follows Relay's job protocol: saves the helper script, reports progress,
+// Stand-in for Anthropic's routine "fire" endpoint, for testing Codaly's cloud workers without a real routine.
+// It behaves like a cloud session that follows Codaly's job protocol: saves the helper script, reports progress,
 // asks one question (and waits for the answer), then returns a result with a file attached.
 import http from 'node:http';
 import fs from 'node:fs';

@@ -34,7 +34,7 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'   # unsigned build (no Apple Developer account)
       - uses: actions/upload-artifact@v4
         with:
-          name: relay-${{ matrix.os }}
+          name: codaly-${{ matrix.os }}
           path: ${{ matrix.files }}
           if-no-files-found: error
       - name: Attach to draft release
@@ -44,5 +44,5 @@ jobs:
         shell: bash
         run: |
           TAG="${GITHUB_REF_NAME}"
-          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --draft --title "Relay ${TAG#v}" --generate-notes || true
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --draft --title "Codaly ${TAG#v}" --generate-notes || true
           gh release upload "$TAG" ${{ matrix.files }} --clobber

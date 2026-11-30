@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
+  <title>Codaly menu bar template (32 px / 16 pt @2x)</title>
+  <!-- Pure black template image on the 32 px grid. 2 px stem (x 15-17) runs exactly from the stepped half's
+       top (y 3) to the left half's bottom (y 29). Right half sits 2 px higher. 3 px level arms. -->
+  <defs>
+    <path id="o" fill-rule="evenodd" d="M16 5a11 12 0 1 1 0 24a11 12 0 1 1 0-24zm0 3a5 9 0 1 0 0 18a5 9 0 1 0 0-18z"/>
+    <clipPath id="L"><rect width="15" height="32"/></clipPath>
+    <clipPath id="R"><rect x="17" width="15" height="32"/></clipPath>
+  </defs>
+  <g fill="#000">
+    <use href="#o" clip-path="url(#L)"/>
+    <use href="#o" clip-path="url(#R)" transform="translate(0 -2)"/>
+    <rect x="15" y="3" width="2" height="26"/>
+    <rect x="1" y="16" width="30" height="3"/>
+  </g>
+</svg>

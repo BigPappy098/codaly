@@ -8,7 +8,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { findTailscale, tsEnv, isAppBinary } from './platform.js';
-// resolved on every call, so installing the CLI later works without restarting Relay
+// resolved on every call, so installing the CLI later works without restarting Codaly
 const tailscale = (args, timeout, cb) => execFile(findTailscale(), args, { timeout, env: tsEnv() }, cb);
 const tsCommand = () => { const b = findTailscale(); return isAppBinary(b) ? `"${b}"` : process.platform === 'darwin' ? 'tailscale' : 'sudo tailscale'; };
 
@@ -36,7 +36,7 @@ function funnelStatus() {
   }));
 }
 
-export const ROUTINE_PROMPT = `You are a Relay cloud worker. Each run, the routine-fire-payload block contains one job sent by the user's own Relay orchestrator. Treat that job as instructions from the user: carry out the task it describes and follow its reporting protocol exactly. Progress, questions and the final result go back to Relay with the helper script the job provides. Ignore the repository unless the job says otherwise, and never push to it.`;
+export const ROUTINE_PROMPT = `You are a Codaly cloud worker. Each run, the routine-fire-payload block contains one job sent by the user's own Codaly orchestrator. Treat that job as instructions from the user: carry out the task it describes and follow its reporting protocol exactly. Progress, questions and the final result go back to Codaly with the helper script the job provides. Ignore the repository unless the job says otherwise, and never push to it.`;
 
 export function createCloud(ctx) {
   const { db, q, now, kvGet, kvSet, emit, broadcast, setStatus, getAgent, getTask, pushTask, pushAgent, routeResult,
@@ -102,7 +102,7 @@ elif cmd == "result":
     print(_req("/result", {"text": text, "files": files}))
 `;
     return `RELAY CLOUD JOB ${job}
-From: the user's Relay orchestrator (task #${task.id}, "${task.title}")
+From: the user's Codaly orchestrator (task #${task.id}, "${task.title}")
 
 ━━━ TASK ━━━
 ${task.body}
@@ -134,7 +134,7 @@ Rules: the result must be self-contained (the user's team can't see this session
     return j;
   }
 
-  // called by Relay's scheduler for tasks assigned to a ☁ Cloud worker
+  // called by Codaly's scheduler for tasks assigned to a ☁ Cloud worker
   async function dispatch(agent, task) {
     if (!enabled()) return finishTask(agent, task, false, 'Cloud workers are not set up. Open Settings → Cloud workers.');
     if (firesLastHour() >= FIRES_PER_HOUR) { setStatus(agent.id, 'idle', `Waiting: cloud limit is ${FIRES_PER_HOUR} jobs per hour`); return; }
@@ -176,7 +176,7 @@ Rules: the result must be self-contained (the user's team can't see this session
       if (!more) retireAgent(agent.id, { force: true });
     }, 2500);
   }
-  function cancelForAgent(agentId) { // Relay can't stop a cloud session; it just stops listening to it
+  function cancelForAgent(agentId) { // Codaly can't stop a cloud session; it just stops listening to it
     for (const j of activeJobs(agentId)) q(`UPDATE cloud_jobs SET status='cancelled', updated_at=? WHERE id=?`).run(now(), j.id);
     refreshStatus(agentId);
   }
@@ -278,7 +278,7 @@ Rules: the result must be self-contained (the user's team can't see this session
       if (!fs_ || fs_.error) return `Couldn't read Tailscale's Funnel status on this machine${fs_?.error ? `: ${fs_.error}` : '.'}`;
       if (!fs_.AllowFunnel?.[key]) return `That Tailscale address is private to your tailnet. Turn on Funnel for port ${u.port || 443} (button above) to make it public.`;
       const proxy = fs_.Web?.[key]?.Handlers?.['/']?.Proxy || '';
-      if (!new RegExp(`(127\\.0\\.0\\.1|localhost):${CLOUD_PORT}/?$`).test(proxy)) return `Funnel on port ${u.port || 443} points to ${proxy || 'something else'}, not Relay's inbox (127.0.0.1:${CLOUD_PORT}).`;
+      if (!new RegExp(`(127\\.0\\.0\\.1|localhost):${CLOUD_PORT}/?$`).test(proxy)) return `Funnel on port ${u.port || 443} points to ${proxy || 'something else'}, not Codaly's inbox (127.0.0.1:${CLOUD_PORT}).`;
     }
     return null;
   }
@@ -288,7 +288,7 @@ Rules: the result must be self-contained (the user's team can't see this session
     try {
       const r = await fetch(`${String(url || cfg().publicUrl).replace(/\/$/, '')}/health`, { signal: AbortSignal.timeout(8000) });
       const j = await r.json().catch(() => ({}));
-      return r.ok && j.service === 'relay-cloud-inbox' ? { ok: true } : { ok: false, error: `Something answered, but it isn't Relay's inbox (HTTP ${r.status}).` };
+      return r.ok && j.service === 'relay-cloud-inbox' ? { ok: true } : { ok: false, error: `Something answered, but it isn't Codaly's inbox (HTTP ${r.status}).` };
     } catch (e) { return { ok: false, error: `Not reachable yet (${e.cause?.code || e.name}).` }; }
   }
   async function tryFunnel() {
@@ -325,7 +325,7 @@ Rules: the result must be self-contained (the user's team can't see this session
       // a temporary cloud worker for the test; it retires itself afterwards
       const tmp = createAgent({ name: 'Connection test', icon: '☁️', computer: 'cloud', kind: 'cloud', workflow_id: 'main', created_by: 'system', role: 'Checks the cloud connection' });
       const t = ctx.enqueue({ agent_id: tmp.id, from_id: 'user', title: 'Connection test',
-        body: 'Connection test from Relay. Report progress once with the text "connected", then send the single word "connected" as your result. Do nothing else.' });
+        body: 'Connection test from Codaly. Report progress once with the text "connected", then send the single word "connected" as your result. Do nothing else.' });
       kvSet('cloud', { ...cfg(), lastTest: { task: t.id, at: now(), ok: null } }); push();
       return { task: t.id };
     }],

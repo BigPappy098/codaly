@@ -1,4 +1,4 @@
-// Relay desktop app (Electron). Runs the Relay server in the background and shows the dashboard in a window,
+// Codaly desktop app (Electron). Runs the Codaly server in the background and shows the dashboard in a window,
 // with a menu-bar/tray icon, start-at-login, and a "new version available" notice from GitHub Releases.
 const { app, BrowserWindow, Tray, Menu, nativeImage, shell, Notification, dialog, ipcMain } = require('electron');
 const { spawn, execFileSync } = require('node:child_process');
@@ -9,7 +9,7 @@ const os = require('node:os');
 
 const ROOT = path.join(__dirname, '..');
 const PKG = require(path.join(ROOT, 'package.json'));
-const REPO = (PKG.repository?.url || PKG.repository || '').replace(/^.*github\.com[/:]/, '').replace(/\.git$/, '') || 'BigPappy098/relay';
+const REPO = (PKG.repository?.url || PKG.repository || '').replace(/^.*github\.com[/:]/, '').replace(/\.git$/, '') || 'BigPappy098/codaly';
 let win = null, tray = null, server = null, port = null, quitting = false, update = null, lastStatus = '';
 
 if (process.env.RELAY_APP_HOME) app.setPath('userData', process.env.RELAY_APP_HOME); // tests / portable use
@@ -30,12 +30,28 @@ const freePort = (start) => new Promise((resolve) => {
   s.listen(start, '127.0.0.1', () => s.close(() => resolve(start)));
 });
 
+// Codaly used to be called Relay: bring over the old app's data (and the agents' Claude Code memory) once.
+function migrateFromRelay(home) {
+  try {
+    const old = path.join(app.getPath('appData'), 'Relay');
+    if (old === home || fs.existsSync(path.join(home, 'data', 'relay.db')) || !fs.existsSync(path.join(old, 'data', 'relay.db'))) return;
+    fs.mkdirSync(home, { recursive: true });
+    for (const d of ['data', 'workspaces']) if (fs.existsSync(path.join(old, d))) fs.cpSync(path.join(old, d), path.join(home, d), { recursive: true });
+    // Claude Code keeps each agent's conversation under a folder named after its working directory
+    const enc = (p) => p.replace(/[^a-zA-Z0-9]/g, '-');
+    const proj = path.join(os.homedir(), '.claude', 'projects'); const from = enc(path.join(old, 'workspaces')), to = enc(path.join(home, 'workspaces'));
+    if (fs.existsSync(proj)) for (const d of fs.readdirSync(proj)) if (d.startsWith(from) && !fs.existsSync(path.join(proj, to + d.slice(from.length)))) fs.cpSync(path.join(proj, d), path.join(proj, to + d.slice(from.length)), { recursive: true });
+    fs.writeFileSync(path.join(old, 'MOVED-TO-CODALY.txt'), `Relay is now Codaly. Your data was copied to ${home} on ${new Date().toISOString()}.\nYou can delete Relay.app and this folder.\n`);
+  } catch (e) { console.error('migration from Relay failed:', e); }
+}
+
 async function startServer() {
   port = await freePort(4777);
   const inbox = await freePort(4790 === port ? 4791 : 4790);
   const home = app.getPath('userData');
+  migrateFromRelay(home);
   fs.mkdirSync(home, { recursive: true });
-  const log = fs.createWriteStream(path.join(home, 'relay.log'), { flags: 'a' });
+  const log = fs.createWriteStream(path.join(home, 'codaly.log'), { flags: 'a' });
   server = spawn(process.execPath, [path.join(ROOT, 'server.js')], {
     cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, PATH: shellPath(), ELECTRON_RUN_AS_NODE: '1', RELAY_HOME: home, PORT: String(port), CLOUD_INBOX_PORT: String(inbox), NODE_NO_WARNINGS: '1' },
@@ -49,13 +65,13 @@ async function startServer() {
     try { if ((await fetch(`http://127.0.0.1:${port}/api/state`)).ok) return; } catch {}
     await new Promise((r) => setTimeout(r, 200));
   }
-  dialog.showErrorBox('Relay could not start', `See the log at ${path.join(home, 'relay.log')}`);
+  dialog.showErrorBox('Codaly could not start', `See the log at ${path.join(home, 'codaly.log')}`);
 }
 
 function showWindow() {
   if (win) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); return; }
   win = new BrowserWindow({
-    width: 1440, height: 920, minWidth: 380, minHeight: 600, backgroundColor: '#05060a', title: 'Relay', show: false,
+    width: 1440, height: 920, minWidth: 380, minHeight: 600, backgroundColor: '#05060a', title: 'Codaly', show: false,
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true },
   });
@@ -82,22 +98,22 @@ async function refreshTray() {
     const working = st.agents.filter((a) => !a.archived && ['working', 'waiting'].includes(a.status)).length;
     status = `${working ? `${working} working` : 'Idle'}${st.approvals.length ? ` · ${st.approvals.length} need you` : ''}`;
     paused = !!st.settings?.paused;
-    if (st.approvals.length && !lastStatus.includes('need you') && Notification.isSupported() && !win?.isFocused()) new Notification({ title: 'Relay needs you', body: `${st.approvals.length} approval${st.approvals.length > 1 ? 's' : ''} or question${st.approvals.length > 1 ? 's' : ''} waiting` }).show();
+    if (st.approvals.length && !lastStatus.includes('need you') && Notification.isSupported() && !win?.isFocused()) new Notification({ title: 'Codaly needs you', body: `${st.approvals.length} approval${st.approvals.length > 1 ? 's' : ''} or question${st.approvals.length > 1 ? 's' : ''} waiting` }).show();
   } catch {}
   lastStatus = status;
-  tray.setToolTip(`Relay: ${status}`);
+  tray.setToolTip(`Codaly: ${status}`);
   if (process.platform === 'darwin') tray.setTitle(status.startsWith('Idle') ? '' : ` ${status}`);
   tray.setContextMenu(Menu.buildFromTemplate([
-    { label: `Relay: ${status}`, enabled: false },
+    { label: `Codaly: ${status}`, enabled: false },
     { type: 'separator' },
-    { label: 'Open Relay', click: showWindow },
+    { label: 'Open Codaly', click: showWindow },
     { label: paused ? 'Resume team' : 'Pause team', click: () => fetch(`http://127.0.0.1:${port}/api/settings`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-relay': '1' }, body: JSON.stringify({ paused: !paused }) }).then(refreshTray) },
     { type: 'separator' },
     { label: 'Start at login', type: 'checkbox', checked: app.getLoginItemSettings().openAtLogin, click: (m) => app.setLoginItemSettings({ openAtLogin: m.checked, openAsHidden: true }) },
-    update ? { label: `Download Relay ${update.version}…`, click: () => shell.openExternal(update.url) } : { label: 'Check for updates', click: () => checkUpdate(true) },
-    { label: 'Show log file', click: () => shell.showItemInFolder(path.join(app.getPath('userData'), 'relay.log')) },
+    update ? { label: `Download Codaly ${update.version}…`, click: () => shell.openExternal(update.url) } : { label: 'Check for updates', click: () => checkUpdate(true) },
+    { label: 'Show log file', click: () => shell.showItemInFolder(path.join(app.getPath('userData'), 'codaly.log')) },
     { type: 'separator' },
-    { label: 'Quit Relay (stops all agents)', click: () => { quitting = true; app.quit(); } },
+    { label: 'Quit Codaly (stops all agents)', click: () => { quitting = true; app.quit(); } },
   ]));
 }
 
@@ -115,14 +131,14 @@ async function checkUpdate(manual) {
     const first = !update || update.version !== version;
     update = { version, url: asset?.browser_download_url || rel.html_url, notes: rel.html_url };
     sendUpdate(); refreshTray();
-    if (first && Notification.isSupported()) { const n = new Notification({ title: `Relay ${version} is available`, body: 'Click to download. Then drag the new Relay into Applications to replace this one.' }); n.on('click', () => shell.openExternal(update.url)); n.show(); }
+    if (first && Notification.isSupported()) { const n = new Notification({ title: `Codaly ${version} is available`, body: 'Click to download. Then drag the new Codaly into Applications to replace this one.' }); n.on('click', () => shell.openExternal(update.url)); n.show(); }
   } catch {}
 }
 
 ipcMain.handle('relay:get-login', () => app.getLoginItemSettings().openAtLogin);
 ipcMain.handle('relay:set-login', (_, on) => { app.setLoginItemSettings({ openAtLogin: on, openAsHidden: true }); refreshTray(); return app.getLoginItemSettings().openAtLogin; });
 app.whenReady().then(async () => {
-  app.setAppUserModelId?.('dev.relay.app');
+  app.setAppUserModelId?.('dev.codaly.app');
   await startServer();
   const icon = nativeImage.createFromPath(path.join(__dirname, process.platform === 'darwin' ? 'trayTemplate.png' : 'tray.png'));
   tray = new Tray(icon); tray.on('click', () => { if (process.platform !== 'darwin') showWindow(); });

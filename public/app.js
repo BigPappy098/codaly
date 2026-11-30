@@ -1,4 +1,4 @@
-// Relay dashboard: vanilla JS, no build step.
+// Codaly dashboard: vanilla JS, no build step.
 // Sections: utils · state & sync · top bar · views · flow engine · team · chat · agent panel · tasks · approvals · settings · dialogs
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -838,7 +838,7 @@ function renderPanel(force) {
   if (isCloud(a)) {
     const jobs = [...S.tasks.values()].filter((t) => t.agent_id === a.id);
     ov.innerHTML = `<div class="hostbox" style="margin-top:0;border-color:#38e0ff44;background:#38e0ff0d"><b>☁ Runs on Anthropic's cloud</b>
-      <p>The Chief sends heavy, self-contained jobs here. Each job starts a fresh cloud session (4 CPU, 16 GB, Chrome) through your claude.ai routine, so nothing runs on this machine. Progress, questions and results come straight back to Relay. Usage counts against your Claude plan.</p></div>
+      <p>The Chief sends heavy, self-contained jobs here. Each job starts a fresh cloud session (4 CPU, 16 GB, Chrome) through your claude.ai routine, so nothing runs on this machine. Progress, questions and results come straight back to Codaly. Usage counts against your Claude plan.</p></div>
       <div class="kv"><span>jobs</span><b>${jobs.filter((t) => t.status === 'running').length} running · ${jobs.filter((t) => t.status === 'done').length} done</b><span>this hour</span><b>${S.cloud?.firesLastHour ?? 0} / ${S.cloud?.firesPerHour ?? 30}</b><span>routine</span><b>${esc(S.cloud?.routineId || '—')}</b></div>
       <div class="row-actions"><button class="btn sm" data-act="cloud-settings">☁ Cloud settings</button><a class="btn sm" href="https://claude.ai/code/routines" target="_blank" rel="noopener" style="text-decoration:none">Routines on claude.ai ↗</a></div>`;
     return renderComputer();
@@ -1003,7 +1003,7 @@ function renderApprovals() {
     el.className = 'ap'; el.dataset.id = a.id;
     if (a.kind === 'question') {
       el.innerHTML = `<div class="ap-h"><div class="t">◆ Question</div><div class="who2">${esc(ag?.icon)} ${esc(ag?.name)} asks</div><span class="chev">▾</span></div>
-        <div class="ap-b"><div class="q">${esc(a.input.question)}</div>${a.input.secret ? '<input type="password" class="ap-secret" autocomplete="off" placeholder="Hidden. Never saved in the chat"><small class="note">🔒 Sent to the agent once, then forgotten. Not stored in Relay.</small>' : '<textarea rows="2" placeholder="Your answer…"></textarea>'}
+        <div class="ap-b"><div class="q">${esc(a.input.question)}</div>${a.input.secret ? '<input type="password" class="ap-secret" autocomplete="off" placeholder="Hidden. Never saved in the chat"><small class="note">🔒 Sent to the agent once, then forgotten. Not stored in Codaly.</small>' : '<textarea rows="2" placeholder="Your answer…"></textarea>'}
         <div class="acts"><button class="allow" data-d="answer">Answer</button><button class="deny" data-d="deny">Dismiss</button></div></div>`;
     } else {
       const inp = a.input || {}; const detail = inp.command || inp.file_path || inp.url || JSON.stringify(inp, null, 2);
@@ -1369,40 +1369,40 @@ function renderWizardInner() {
   const bar = `<div class="wz-steps">${steps.map((s, i) => `<span class="${i === WZ.step ? 'on' : i < WZ.step ? 'done' : ''}">${i < WZ.step ? '✓' : i + 1} ${s}</span>`).join('')}</div>`;
   let body = '';
   if (WZ.step === 0) body = `
-    <p class="lead">Let the Chief hand <b>heavy, self-contained jobs</b> to Anthropic's cloud: big research sweeps, scraping, data crunching, builds. Each job gets a fresh cloud machine (4 CPU, 16 GB, Chrome), so nothing runs on this computer, and progress, questions and results come straight back to Relay.</p>
-    <div class="wz-box"><b>This is optional.</b> Relay works fully without it. Agents normally run on this machine.</div>
+    <p class="lead">Let the Chief hand <b>heavy, self-contained jobs</b> to Anthropic's cloud: big research sweeps, scraping, data crunching, builds. Each job gets a fresh cloud machine (4 CPU, 16 GB, Chrome), so nothing runs on this computer, and progress, questions and results come straight back to Codaly.</p>
+    <div class="wz-box"><b>This is optional.</b> Codaly works fully without it. Agents normally run on this machine.</div>
     <h4>You'll need</h4>
     <ul class="wz-list">
       <li><b>A Claude plan with routines:</b> Pro, Max, Ultra, Team or Enterprise. Cloud jobs use the same plan usage as everything else; there's no extra charge per machine.</li>
-      <li><b>A public inbox address on port 443</b> so results can come back. Relay can set this up with Tailscale Funnel (next step), if nothing else uses port 443 on your Tailscale address. Only per-job, secret-protected endpoints are exposed; your dashboard stays private.</li>
+      <li><b>A public inbox address on port 443</b> so results can come back. Codaly can set this up with Tailscale Funnel (next step), if nothing else uses port 443 on your Tailscale address. Only per-job, secret-protected endpoints are exposed; your dashboard stays private.</li>
       <li><b>About 5 minutes,</b> once.</li>
     </ul>
     <h4>Good to know</h4>
     <ul class="wz-list"><li>Up to ${c.firesPerHour || 30} jobs an hour per routine.</li><li>Cloud jobs start fresh every time (no memory), and can't see your files or your team.</li><li>The routines API is new and experimental, so Anthropic may change it.</li></ul>`;
   if (WZ.step === 1) body = `
-    <p class="lead">Cloud jobs report back to a small inbox Relay runs on port ${c.inboxPort || 4790}. It only accepts progress, questions and results for jobs Relay sent, each protected by its own secret. Everything else gets a 404.</p>
+    <p class="lead">Cloud jobs report back to a small inbox Codaly runs on port ${c.inboxPort || 4790}. It only accepts progress, questions and results for jobs Codaly sent, each protected by its own secret. Everything else gets a 404.</p>
     <label class="f"><span>Public inbox address</span><input id="wz-url" value="${esc(c.publicUrl || c.suggestedUrl || '')}" placeholder="https://your-machine.your-tailnet.ts.net"></label>
     <div class="row-actions"><button class="btn primary sm" data-wz="funnel">Turn on with Tailscale Funnel</button><button class="btn sm" data-wz="check">Check address</button></div>
-    ${WZ.funnel?.ok ? `<div class="wz-box">✓ ${WZ.funnel.already ? 'Funnel is already on' : 'Funnel is now on'} for port ${c.funnelPort || 10000}. Only Relay's inbox is public there.</div>` : ''}
+    ${WZ.funnel?.ok ? `<div class="wz-box">✓ ${WZ.funnel.already ? 'Funnel is already on' : 'Funnel is now on'} for port ${c.funnelPort || 10000}. Only Codaly's inbox is public there.</div>` : ''}
     ${WZ.funnel && !WZ.funnel.ok && WZ.funnel.conflict ? `<div class="wz-box warn">${esc(WZ.funnel.error)}</div>` : ''}
-    ${WZ.funnel && !WZ.funnel.ok && !WZ.funnel.conflict ? `<div class="wz-box warn">${WZ.funnel.needsSudo ? 'Relay needs admin rights for this one command. Run it in a terminal on this machine, then press <b>Check address</b>:' : `Couldn't turn on Funnel: ${esc(WZ.funnel.error)}. You can run it yourself:`}<div class="wz-code"><code>${esc(c.funnelCommand || '')}</code>${copyBtn(c.funnelCommand || '')}</div></div>` : ''}
+    ${WZ.funnel && !WZ.funnel.ok && !WZ.funnel.conflict ? `<div class="wz-box warn">${WZ.funnel.needsSudo ? 'Codaly needs admin rights for this one command. Run it in a terminal on this machine, then press <b>Check address</b>:' : `Couldn't turn on Funnel: ${esc(WZ.funnel.error)}. You can run it yourself:`}<div class="wz-code"><code>${esc(c.funnelCommand || '')}</code>${copyBtn(c.funnelCommand || '')}</div></div>` : ''}
     <div class="wz-status ${WZ.inbox?.ok ? 'ok' : WZ.inbox ? 'bad' : ''}">${WZ.inbox === 'checking' ? 'Checking…' : WZ.inbox?.ok ? '✓ The inbox answers at this address. The test job in the last step confirms the cloud can reach it.' : WZ.inbox ? `✕ ${esc(WZ.inbox.error)}` : 'Not checked yet.'}</div>
     <p class="note">The address must use the standard HTTPS port (443): Anthropic's cloud can't reach other ports. With Tailscale this uses your machine's main address, so nothing else may be using port 443 there. Not using Tailscale? Any HTTPS tunnel to <code>127.0.0.1:${c.inboxPort || 4790}</code> on port 443 works (for example a Cloudflare Tunnel). Paste its address above.</p>`;
   if (WZ.step === 2) body = `
     <p class="lead">Now create the routine that runs your cloud jobs. This part happens on claude.ai, because only you can create the API token.</p>
     <ol class="wz-steps-list">
-      <li>Open <a href="https://claude.ai/code/routines" target="_blank" rel="noopener"><b>claude.ai/code/routines ↗</b></a> and choose <b>New routine</b>. Name it <b>Relay cloud worker</b>.</li>
+      <li>Open <a href="https://claude.ai/code/routines" target="_blank" rel="noopener"><b>claude.ai/code/routines ↗</b></a> and choose <b>New routine</b>. Name it <b>Codaly cloud worker</b>.</li>
       <li>Paste this as its prompt:<div class="wz-code tall"><code>${esc(c.prompt || '')}</code>${copyBtn(c.prompt || '')}</div></li>
       <li><b>Model:</b> pick <b>Sonnet</b> to start. It's strong and light on usage. Avoid models whose allowance you've used up: the routine has no automatic fallback.</li>
       <li><b>Trigger:</b> switch it from <b>Schedule</b> to <b>API</b>. A schedule would run daily with no job.</li>
       <li><b>Repository:</b> pick any repo you own. Don't leave it on <b>None</b>: without a repo the routine becomes a plain chat without the tools cloud jobs need. The repo is only a workspace and won't be changed. An empty private repo is ideal.</li>
-      <li><b>Cloud environment:</b> use one with <b>network access: Full</b> (so jobs can browse the web and reach your inbox) and <b>no environment variables or secrets</b>. Cloud jobs can read those, so make a fresh one (e.g. "Relay") rather than reusing one from another project.</li>
+      <li><b>Cloud environment:</b> use one with <b>network access: Full</b> (so jobs can browse the web and reach your inbox) and <b>no environment variables or secrets</b>. Cloud jobs can read those, so make a fresh one (e.g. "Codaly") rather than reusing one from another project.</li>
       <li><b>Advanced → Connectors: remove them all</b> (tap ✕ on each). Claude can use connectors without asking, and cloud jobs browse the open web, so keep your email and other accounts out of reach.</li>
-      <li><b>Advanced → Notifications:</b> optional. Relay already tells you when jobs finish, so you can turn this off to avoid double pings.</li>
+      <li><b>Advanced → Notifications:</b> optional. Codaly already tells you when jobs finish, so you can turn this off to avoid double pings.</li>
       <li><b>Trigger: API</b>, then <b>Create</b>. The token appears once it's saved. Copy it right away (it's shown once), and copy the routine's address from your browser. (If you already saved it, open it and choose <b>Add another trigger → API</b>.)</li>
     </ol>`;
   if (WZ.step === 3) body = `
-    <p class="lead">Paste what you copied, and Relay will send a tiny test job to make sure everything connects.</p>
+    <p class="lead">Paste what you copied, and Codaly will send a tiny test job to make sure everything connects.</p>
     <label class="f"><span>Routine address or ID</span><input id="wz-routine" value="${esc(c.routineId || '')}" placeholder="https://claude.ai/code/routines/trig_…  or  trig_…" autocomplete="off"></label>
     <label class="f"><span>API token ${c.hasToken ? `<em>saved (${esc(c.tokenHint)}), leave empty to keep</em>` : ''}</span><input id="wz-token" type="password" placeholder="sk-ant-oat01-…" autocomplete="off"></label>
     <p class="note">The token is stored only on this machine and is never shown again in the dashboard.</p>
@@ -1478,7 +1478,7 @@ function libCard(x) {
   return `<div class="cn-card ${open ? 'open' : ''}" data-lib="${esc(x.name)}">${cAvatar(x.title)}
     <div class="cn-main"><b>${esc(x.title)}</b><small>${esc(x.publisher)} · ${esc(KIND[x.kind] || x.kind)}${x.needsKey ? ' · needs a key' : x.oauthLikely ? ' · may need sign-in' : ''}</small><p>${esc(x.description).slice(0, 220)}</p>
     ${open ? `<div class="cn-form">${x.fields.length ? x.fields.map((f) => `<label class="f"><span>${esc(f.label)}${f.required ? '' : ' (optional)'}</span><input data-fk="${esc(f.key)}" type="${f.secret ? 'password' : 'text'}" autocomplete="off" placeholder="${esc(f.description || '').slice(0, 90)}" value="${esc(f.default || '')}"></label>`).join('') : '<p class="note">No keys needed.</p>'}
-      ${x.runtime ? `<p class="note">Runs on this computer with ${esc(x.runtime)}.</p>` : ''}${x.oauthLikely ? '<p class="note">⚠ This one may need a sign-in that Relay can\'t do yet. If it fails, look for it in claude.ai → Settings → Connectors instead.</p>' : ''}
+      ${x.runtime ? `<p class="note">Runs on this computer with ${esc(x.runtime)}.</p>` : ''}${x.oauthLikely ? '<p class="note">⚠ This one may need a sign-in that Codaly can\'t do yet. If it fails, look for it in claude.ai → Settings → Connectors instead.</p>' : ''}
       ${x.repo ? `<p class="note"><a href="${esc(x.repo)}" target="_blank" rel="noopener">Source & docs ↗</a></p>` : ''}
       <div class="row-actions"><button class="btn sm" data-lclose>Cancel</button><button class="btn sm primary" data-ladd="${esc(x.name)}">Add & test</button></div>${CN.msg[x.name] ? `<div class="cn-msg">${CN.msg[x.name]}</div>` : ''}</div>` : ''}</div>
     ${open ? '' : `<button class="btn sm ${inst ? '' : 'primary'}" data-lopen="${esc(x.name)}">${inst ? 'Add again' : 'Add'}</button>`}</div>`;
@@ -1606,14 +1606,14 @@ async function loadSystem(fresh) {
   try { if (window.relayDesktop?.getOpenAtLogin) SYS.login = await window.relayDesktop.getOpenAtLogin(); } catch {}
   renderSystemSection();
   const c = SYS.v.claude;
-  if (!c.installed || !c.loggedIn) openSetup(); else if ($('#dlg-setup').open) { $('#dlg-setup').close(); toast('Claude Code is ready. Welcome to Relay!'); offerLogin(); }
+  if (!c.installed || !c.loggedIn) openSetup(); else if ($('#dlg-setup').open) { $('#dlg-setup').close(); toast('Claude Code is ready. Welcome to Codaly!'); offerLogin(); }
 }
 const tick = (ok, optional) => `<span class="sys-dot ${ok ? 'ok' : optional ? 'opt' : 'bad'}">${ok ? '✓' : optional ? '○' : '✕'}</span>`;
 const codeLine = (cmd) => `<div class="wz-code"><code>${esc(cmd)}</code><button class="btn sm" data-copy="${esc(cmd)}">Copy</button></div>`;
 function systemHTML() {
   const v = SYS.v; if (!v) return '<h3>🧰 This computer</h3><p class="note">Checking…</p>';
   const b = { ...v.image, ...SYS.build };
-  return `<h3>🧰 This computer <em>Relay ${esc(v.version)}${v.desktop ? ' · app' : ''}</em></h3>
+  return `<h3>🧰 This computer <em>Codaly ${esc(v.version)}${v.desktop ? ' · app' : ''}</em></h3>
     <div class="sys-list">
       <div class="sys-row">${tick(v.claude.installed && v.claude.loggedIn)}<div><b>Claude Code</b><small>${v.claude.installed ? `${esc(v.claude.version || '')} · ${v.claude.loggedIn ? `signed in (${esc(v.claude.method || '')})` : 'not signed in'}` : 'not installed (required)'}</small></div></div>
       <div class="sys-row">${tick(v.docker.running, true)}<div><b>Docker</b><small>${v.docker.running ? `running ${esc(v.docker.version || '')}` : v.docker.installed ? 'installed but not running. Start Docker Desktop, or run <code>colima start</code>' : 'optional: needed for agent computers (light/desktop)'}</small></div>${!v.docker.installed && !oldMac(v) ? '<a class="btn sm" href="https://www.docker.com/products/docker-desktop/" target="_blank" rel="noopener">Get Docker</a>' : ''}</div>
@@ -1621,9 +1621,9 @@ function systemHTML() {
       ${v.dockerCredsIssue ? `<div class="sys-help warn">⚠ <b>Leftover Docker Desktop setting.</b> <code>~/.docker/config.json</code> has <code>"credsStore": "desktop"</code> but Docker Desktop isn't installed, so downloads will fail. Remove that line (or the file).</div>` : ''}
       <div class="sys-row">${tick(b.present, true)}<div><b>Agent computer image</b><small>${b.building ? 'building… (about 5–10 minutes, 2.3 GB)' : b.present ? 'ready' : b.error ? `build failed: ${esc(b.error)}` : v.docker.running ? 'not built yet' : 'needs Docker'}</small></div>${!b.present && v.docker.running && !b.building ? '<button class="btn sm primary" data-sys="build">Build</button>' : ''}</div>
       ${b.building && b.log?.length ? `<pre class="sys-log">${esc(b.log.join('\n'))}</pre>` : ''}
-      <div class="sys-row">${tick(v.tailscale.installed, true)}<div><b>Tailscale</b><small>${v.tailscale.installed ? 'installed: use Relay from your phone' : 'optional: lets you use Relay from your phone'}</small></div>${!v.tailscale.installed ? '<a class="btn sm" href="https://tailscale.com/download" target="_blank" rel="noopener">Get Tailscale</a>' : ''}</div>
+      <div class="sys-row">${tick(v.tailscale.installed, true)}<div><b>Tailscale</b><small>${v.tailscale.installed ? 'installed: use Codaly from your phone' : 'optional: lets you use Codaly from your phone'}</small></div>${!v.tailscale.installed ? '<a class="btn sm" href="https://tailscale.com/download" target="_blank" rel="noopener">Get Tailscale</a>' : ''}</div>
     </div>
-    ${v.desktop && window.relayDesktop?.setOpenAtLogin ? `<label class="sys-login"><input type="checkbox" id="sys-login" ${SYS.login ? 'checked' : ''}> <span><b>Open Relay at login</b><small>Brings your team back after a restart (scheduled tasks need Relay running).</small></span></label>` : ''}
+    ${v.desktop && window.relayDesktop?.setOpenAtLogin ? `<label class="sys-login"><input type="checkbox" id="sys-login" ${SYS.login ? 'checked' : ''}> <span><b>Open Codaly at login</b><small>Brings your team back after a restart (scheduled tasks need Codaly running).</small></span></label>` : ''}
     <div class="row-actions"><button class="btn sm" data-sys="recheck">Check again</button></div>`;
 }
 const COLIMA = 'brew install colima docker && colima start --cpu 2 --memory 4 && brew services start colima';
@@ -1631,17 +1631,17 @@ const oldMac = (v) => v.platform === 'darwin' && v.macMajor && v.macMajor < 14;
 function offerLogin() {
   if (!window.relayDesktop?.setOpenAtLogin || SYS.login) return;
   try { if (localStorage.getItem('relay.loginAsked')) return; localStorage.setItem('relay.loginAsked', '1'); } catch {}
-  setTimeout(async () => { if (confirm('Open Relay automatically when you log in?\n\nKeeps your team and scheduled tasks running after a restart. You can change this in Settings → This computer.')) { SYS.login = await window.relayDesktop.setOpenAtLogin(true); renderSystemSection(); } }, 800);
+  setTimeout(async () => { if (confirm('Open Codaly automatically when you log in?\n\nKeeps your team and scheduled tasks running after a restart. You can change this in Settings → This computer.')) { SYS.login = await window.relayDesktop.setOpenAtLogin(true); renderSystemSection(); } }, 800);
 }
 function renderSystemSection() { const el = $('#system-section'); if (el && !el.contains(document.activeElement)) el.innerHTML = systemHTML(); }
 function openSetup() {
   const v = SYS.v; const c = v.claude;
-  $('#setup-body').innerHTML = `<div class="dlg-head"><div><h2>Welcome to Relay</h2><p>Relay runs a team of AI agents on <b>your own Claude Code</b>. One thing to set up first:</p></div></div>
+  $('#setup-body').innerHTML = `<div class="dlg-head"><div><h2>Welcome to Codaly</h2><p>Codaly runs a team of AI agents on <b>your own Claude Code</b>. One thing to set up first:</p></div></div>
     <ol class="wz-steps-list">
       ${!c.installed ? `<li><b>Install Claude Code.</b> Open Terminal and run:${codeLine(INSTALL_CLAUDE)}<small class="note">Or see <a href="https://code.claude.com/docs/en/setup" target="_blank" rel="noopener">the official setup guide</a>.</small></li>` : '<li class="done">Claude Code is installed ✓</li>'}
-      <li><b>Sign in.</b> In Terminal run <code>claude</code> and follow the sign-in steps (your Claude plan), or set Relay to use an API key, OpenRouter or local models in Settings → AI providers.</li>
+      <li><b>Sign in.</b> In Terminal run <code>claude</code> and follow the sign-in steps (your Claude plan), or set Codaly to use an API key, OpenRouter or local models in Settings → AI providers.</li>
     </ol>
-    <div class="wz-box">Relay drives your own Claude Code. Your usage counts toward your plan, and your plan's terms apply.</div>
+    <div class="wz-box">Codaly drives your own Claude Code. Your usage counts toward your plan, and your plan's terms apply.</div>
     <div class="dlg-foot"><button class="btn ghost-btn" data-setup="later">Set up providers instead</button><button class="btn primary" data-setup="check">Check again</button></div>`;
   if (!$('#dlg-setup').open) $('#dlg-setup').showModal();
 }
@@ -1657,13 +1657,13 @@ $('#settings').addEventListener('click', async (e) => {
   if (a === 'recheck') { SYS.v = null; renderSystemSection(); await loadSystem(true); }
   if (a === 'build') { SYS.build = { building: true, log: [] }; renderSystemSection(); await api('/api/system/build-image', { method: 'POST', body: {} }); }
 });
-$('#settings').addEventListener('change', async (e) => { if (e.target.id === 'sys-login') { SYS.login = await window.relayDesktop.setOpenAtLogin(e.target.checked); toast(SYS.login ? 'Relay will open at login' : 'Relay won\'t open at login'); } });
+$('#settings').addEventListener('change', async (e) => { if (e.target.id === 'sys-login') { SYS.login = await window.relayDesktop.setOpenAtLogin(e.target.checked); toast(SYS.login ? 'Codaly will open at login' : 'Codaly won\'t open at login'); } });
 $('#settings').addEventListener('click', async (e) => { const cp = e.target.closest('#system-section [data-copy]'); if (cp) { try { await navigator.clipboard.writeText(cp.dataset.copy); cp.textContent = 'Copied ✓'; } catch {} } });
 
 // desktop app: update notice (sent by the app when GitHub has a newer release)
 window.addEventListener('relay-update', (e) => {
   const u = e.detail || {}; const bar = $('#update-bar');
-  bar.innerHTML = `<span>⬆ Relay ${esc(u.version)} is available.</span><a class="btn sm primary" href="${esc(u.url)}" target="_blank" rel="noopener">Download</a><span class="note" style="margin:0">Then drag the new Relay into Applications to replace this one.</span><button class="icon-btn" aria-label="Dismiss">✕</button>`;
+  bar.innerHTML = `<span>⬆ Codaly ${esc(u.version)} is available.</span><a class="btn sm primary" href="${esc(u.url)}" target="_blank" rel="noopener">Download</a><span class="note" style="margin:0">Then drag the new Codaly into Applications to replace this one.</span><button class="icon-btn" aria-label="Dismiss">✕</button>`;
   bar.hidden = false; $('button', bar).onclick = () => (bar.hidden = true);
 });
 
@@ -1671,4 +1671,4 @@ window.addEventListener('relay-update', (e) => {
 if (window.relayDesktop?.platform === 'darwin') document.body.classList.add('mac-app'); // room for the window buttons; top bar drags the window
 setView(isMobile() ? store.get('relay.view', 'chat') : 'chat');
 $('#tabbar').addEventListener('click', () => store.set('relay.view', S.view));
-load().then(() => { connect(); loadSystem(false); }).catch((e) => toast('Could not reach Relay: ' + e.message, true));
+load().then(() => { connect(); loadSystem(false); }).catch((e) => toast('Could not reach Codaly: ' + e.message, true));

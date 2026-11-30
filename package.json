@@ -1,7 +1,7 @@
 {
-  "name": "relay",
-  "version": "0.1.3",
-  "description": "Self-hosted agent team: a Chief of Staff that builds and runs Claude Code agents, with a live flow dashboard.",
+  "name": "codaly",
+  "version": "0.2.0",
+  "description": "Your own team of Claude Code agents: a Chief that plans, builds the agents it needs and runs them, with a live flow dashboard.",
   "type": "module",
   "private": true,
   "scripts": {
@@ -11,7 +11,6 @@
     "test:cloud": "node tests/mock-routine-api.mjs & MOCK=$!; sleep 1; node --no-warnings tests/cloud-mock.mjs && node --no-warnings tests/ui-cloud-wizard.mjs; R=$?; kill $MOCK; exit $R",
     "test:providers": "node tests/mock-gateway.mjs & GW=$!; sleep 1; node --no-warnings tests/providers-mock.mjs && node --no-warnings tests/ui-providers.mjs; R=$?; kill $GW; exit $R",
     "app": "electron .",
-    "icons": "node desktop/make-icons.mjs",
     "dist:mac": "electron-builder --mac dmg --x64 --publish never",
     "dist:linux": "electron-builder --linux AppImage --x64 --publish never",
     "dist:win": "electron-builder --win nsis --x64 --publish never"
@@ -26,11 +25,11 @@
   "author": "BigPappy098",
   "repository": {
     "type": "git",
-    "url": "https://github.com/BigPappy098/relay.git"
+    "url": "https://github.com/BigPappy098/codaly.git"
   },
   "build": {
-    "appId": "dev.relay.app",
-    "productName": "Relay",
+    "appId": "dev.codaly.app",
+    "productName": "Codaly",
     "asar": false,
     "directories": {
       "output": "dist",
@@ -70,7 +69,7 @@
       "icon": "build/icon.png"
     },
     "dmg": {
-      "title": "Relay ${version}",
+      "title": "Codaly ${version}",
       "contents": [
         {
           "x": 150,
