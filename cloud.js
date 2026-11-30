@@ -7,6 +7,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
+import { findTailscale } from './platform.js';
+const TAILSCALE = findTailscale();
 
 export const CLOUD_PORT = Number(process.env.CLOUD_INBOX_PORT) || 4790;
 // Anthropic's cloud egress proxy only allows HTTPS on port 443, so the inbox must be public on 443.
@@ -26,7 +28,7 @@ function isPrivateHost(h) {
   return a === 127 || a === 10 || a === 0 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31) || (a === 169 && b === 254) || (a === 100 && b >= 64 && b <= 127);
 }
 function funnelStatus() {
-  return new Promise((resolve) => execFile('tailscale', ['funnel', 'status', '--json'], { timeout: 10000 }, (err, out) => { try { resolve(err ? null : JSON.parse(out)); } catch { resolve(null); } }));
+  return new Promise((resolve) => execFile(TAILSCALE, ['funnel', 'status', '--json'], { timeout: 10000 }, (err, out) => { try { resolve(err ? null : JSON.parse(out)); } catch { resolve(null); } }));
 }
 
 export const ROUTINE_PROMPT = `You are a Relay cloud worker. Each run, the routine-fire-payload block contains one job sent by the user's own Relay orchestrator. Treat that job as instructions from the user: carry out the task it describes and follow its reporting protocol exactly. Progress, questions and the final result go back to Relay with the helper script the job provides. Ignore the repository unless the job says otherwise, and never push to it.`;
@@ -291,7 +293,7 @@ Rules: the result must be self-contained (the user's team can't see this session
     if (st?.AllowFunnel?.[key] && /:4790\/?$/.test(current)) { kvSet('cloud', { ...cfg(), publicUrl: defaultPublic() }); push(); return { ok: true, already: true, publicUrl: defaultPublic() }; }
     // never take over port 443 from another service (that would also make it public)
     if (current && !/:4790\/?$/.test(current)) return { ok: false, conflict: true, error: `Port 443 on this machine is already used by another service (${current}). Making it public would expose that service too. Free it first (tailscale serve --https=443 off), or use another HTTPS tunnel on port 443.` };
-    return new Promise((resolve) => execFile('tailscale', ['funnel', '--bg', `--https=${FUNNEL_PORT}`, `http://127.0.0.1:${CLOUD_PORT}`], { timeout: 20000 },
+    return new Promise((resolve) => execFile(TAILSCALE, ['funnel', '--bg', `--https=${FUNNEL_PORT}`, `http://127.0.0.1:${CLOUD_PORT}`], { timeout: 20000 },
       (err, stdout, stderr) => { if (!err) { kvSet('cloud', { ...cfg(), publicUrl: defaultPublic() }); push(); } resolve(err ? { ok: false, needsSudo: /access denied|operator|permission|sudo/i.test(String(stderr) + err.message), error: String(stderr || err.message).trim().slice(0, 300) } : { ok: true, publicUrl: defaultPublic() }); }));
   }
   const routes = [

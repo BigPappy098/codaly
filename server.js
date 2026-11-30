@@ -13,18 +13,19 @@ import crypto from 'node:crypto';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { createCloud } from './cloud.js';
+import { dirs, findClaude, findChrome, findTailscale, memAvailMB as platformMemMB, nodeCommand, nodeEnv } from './platform.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 4777;
 const HOST = process.env.HOST || '127.0.0.1';
-const CLAUDE = process.env.CLAUDE_BIN || 'claude';
+const CLAUDE = findClaude();
+const TAILSCALE = findTailscale();
 const MAX_AGENTS = Number(process.env.MAX_AGENTS) || 30;
 const AGENT_MB = 450; // rough memory cost of one agent process
 const COMPUTER_MB = { light: 300, desktop: 800 }; // rough cost of one awake computer, by mode (measured ~240 / ~760 MB)
 const WS_IMAGE = process.env.WS_IMAGE || 'relay-workstation:1';
 const MAX_DEPTH = 6;
-const DATA = path.join(ROOT, 'data');
-const WORKSPACES = path.join(ROOT, 'workspaces');
+const { data: DATA, workspaces: WORKSPACES } = dirs(ROOT);
 const SHARED = path.join(WORKSPACES, '_shared');
 const PW_MCP = path.join(ROOT, 'node_modules', '@playwright', 'mcp', 'cli.js');
 const TOKEN = crypto.randomBytes(24).toString('hex');
@@ -35,19 +36,12 @@ const run = (cmd, args, { timeout = 120000, encoding = 'utf8' } = {}) => new Pro
   execFile(cmd, args, { maxBuffer: 64e6, timeout, encoding }, (err, stdout, stderr) => resolve({ code: err ? (typeof err.code === 'number' ? err.code : 1) : 0, stdout, stderr: String(stderr || err?.message || '') })));
 
 // Browser for agents working on this machine: newest Playwright Chromium in the cache, headless.
-const HOST_CHROME = (() => {
-  try {
-    const base = path.join(os.homedir(), '.cache', 'ms-playwright');
-    const dir = fs.readdirSync(base).filter((d) => /^chromium-\d+$/.test(d)).sort((a, b) => b.split('-')[1] - a.split('-')[1])[0];
-    const p = dir && path.join(base, dir, 'chrome-linux64', 'chrome');
-    return p && fs.existsSync(p) ? p : null;
-  } catch { return null; }
-})();
+const HOST_CHROME = findChrome();
 
 // Only the machine owner's Tailscale login may use Relay remotely.
 let OWNER = process.env.RELAY_OWNER || null, REMOTE_URL = process.env.PUBLIC_URL || null;
 {
-  const r = await run('tailscale', ['status', '--json'], { timeout: 8000 });
+  const r = await run(TAILSCALE, ['status', '--json'], { timeout: 8000 });
   try {
     const j = JSON.parse(r.stdout);
     OWNER ||= j.User?.[j.Self?.UserID]?.LoginName || null;
@@ -222,9 +216,7 @@ function ensureWorkstation(id) {
   return p;
 }
 // ── automatic capacity: start work only while this machine has memory to spare ──
-function memAvailMB() {
-  try { const m = fs.readFileSync('/proc/meminfo', 'utf8').match(/MemAvailable:\s+(\d+)/); return m ? Number(m[1]) / 1024 : 4096; } catch { return 4096; }
-}
+const memAvailMB = platformMemMB;
 const recentStarts = [], recentBoots = []; // memory not yet visible right after a start
 const recent = (arr, ms) => { while (arr.length && now() - (arr[0].at ?? arr[0]) > ms) arr.shift(); return arr.length; };
 const pendingBootMB = () => { recent(recentBoots, 30000); return recentBoots.reduce((s, b) => s + b.mb, 0); };
@@ -672,20 +664,20 @@ async function startRun(agent, task) {
 
   const cwd = path.join(WORKSPACES, agent.id);
   fs.mkdirSync(cwd, { recursive: true });
-  const mcp = { mcpServers: { team: { type: 'stdio', command: process.execPath, args: [path.join(ROOT, 'mcp-team.js')],
-    env: { RELAY_URL: `http://127.0.0.1:${PORT}`, RELAY_TOKEN: TOKEN, RELAY_AGENT_ID: agent.id } } } };
+  const mcp = { mcpServers: { team: { type: 'stdio', command: nodeCommand, args: [path.join(ROOT, 'mcp-team.js')],
+    env: { ...nodeEnv, RELAY_URL: `http://127.0.0.1:${PORT}`, RELAY_TOKEN: TOKEN, RELAY_AGENT_ID: agent.id } } } };
   let allowed = ['mcp__team', 'WebSearch', 'WebFetch', 'TodoWrite', 'Task'];
   let disallowed = [];
 
   if (agent.workstation === 'isolated') {
     // The computer boots lazily: on the first browser call (via the /cdp proxy) or desktop tool call.
-    mcp.mcpServers.workstation = { type: 'stdio', command: process.execPath, args: [path.join(ROOT, 'mcp-workstation.js')],
-      env: { RELAY_CONTAINER: cname(agent.id), RELAY_URL: `http://127.0.0.1:${PORT}`, RELAY_TOKEN: TOKEN, RELAY_AGENT_ID: agent.id } };
-    mcp.mcpServers.browser = { type: 'stdio', command: process.execPath, args: [PW_MCP, '--cdp-endpoint', `http://127.0.0.1:${PORT}/cdp/${TOKEN}/${agent.id}`, '--output-dir', path.join(cwd, 'browser-output')] };
+    mcp.mcpServers.workstation = { type: 'stdio', command: nodeCommand, args: [path.join(ROOT, 'mcp-workstation.js')],
+      env: { ...nodeEnv, RELAY_CONTAINER: cname(agent.id), RELAY_URL: `http://127.0.0.1:${PORT}`, RELAY_TOKEN: TOKEN, RELAY_AGENT_ID: agent.id } };
+    mcp.mcpServers.browser = { type: 'stdio', command: nodeCommand, args: [PW_MCP, '--cdp-endpoint', `http://127.0.0.1:${PORT}/cdp/${TOKEN}/${agent.id}`, '--output-dir', path.join(cwd, 'browser-output')], env: { ...nodeEnv } };
     allowed.push('mcp__workstation', 'mcp__browser'); // sandboxed: no approvals needed inside its own computer
     disallowed = ['Bash', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Read', 'Glob', 'Grep'];
   } else {
-    if (HOST_CHROME) mcp.mcpServers.browser = { type: 'stdio', command: process.execPath, args: [PW_MCP, '--headless', '--executable-path', HOST_CHROME, '--user-data-dir', path.join(cwd, '.browser'), '--output-dir', path.join(cwd, 'browser-output')] };
+    if (HOST_CHROME) mcp.mcpServers.browser = { type: 'stdio', command: nodeCommand, args: [PW_MCP, '--headless', '--executable-path', HOST_CHROME, '--user-data-dir', path.join(cwd, '.browser'), '--output-dir', path.join(cwd, 'browser-output')], env: { ...nodeEnv } };
     allowed.push('mcp__browser', `Read(/${cwd}/**)`, `Read(/${sharedDir(agent.workflow_id)}/**)`,
       `Edit(/${cwd}/**)`, `Edit(/${sharedDir(agent.workflow_id)}/**)`); // writing their own files needs no approval
     if (agent.autonomy === 'trusted') allowed.push('Read', 'Glob', 'Grep', 'Edit', 'Write', 'Bash', 'NotebookEdit');
