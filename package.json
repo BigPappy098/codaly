@@ -1,6 +1,6 @@
 {
   "name": "relay",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Self-hosted agent team: a Chief of Staff that builds and runs Claude Code agents, with a live flow dashboard.",
   "type": "module",
   "private": true,
@@ -40,6 +40,7 @@
       "server.js",
       "cloud.js",
       "providers.js",
+      "connectors.js",
       "platform.js",
       "mcp-team.js",
       "mcp-workstation.js",

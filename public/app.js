@@ -96,7 +96,7 @@ async function load() {
   S.tasks = new Map(st.tasks.map((t) => [t.id, t]));
   S.approvals = new Map(st.approvals.map((a) => [a.id, a]));
   Object.assign(S, { settings: st.settings, rateLimit: st.rateLimit, capacity: st.capacity, models: st.models, limits: st.limits || {}, schedules: st.schedules || [],
-    workflows: st.workflows || [], bridges: st.bridges || [], templates: st.templates || [], cloud: st.cloud || null, providers: st.providers || null, catalog: st.catalog || [] });
+    workflows: st.workflows || [], bridges: st.bridges || [], templates: st.templates || [], cloud: st.cloud || null, providers: st.providers || null, catalog: st.catalog || [], connectors: st.connectors || null });
   const qp0 = new URLSearchParams(location.search);
   if (qp0.get('wf')) S.wf = qp0.get('wf');
   if (!wfById(S.wf)) S.wf = 'main';
@@ -149,6 +149,7 @@ function connect() {
     if ($('#dlg-wf').open && $('#dlg-wf').dataset.kind === 'menu') wfMenu(S.wf);
   });
   es.addEventListener('system-build', (e) => { const d = JSON.parse(e.data); Object.assign(SYS.build, d); if (!d.building) loadSystem(true); else renderSystemSection(); });
+  es.addEventListener('connectors', (e) => { S.connectors = JSON.parse(e.data); if ($('#dlg-conn').open) renderConn(); renderPanel(true); });
   es.addEventListener('providers', (e) => { const d = JSON.parse(e.data); S.providers = d.providers; S.catalog = d.catalog; renderChatHead(); if ($('#settings').classList.contains('open') && !$('#settings').contains(document.activeElement)) renderSettings(); });
   es.addEventListener('cloud', (e) => { S.cloud = JSON.parse(e.data); if ($('#settings').classList.contains('open') && !$('#settings').contains(document.activeElement)) renderSettings(); if ($('#dlg-wf').open && $('#dlg-wf').dataset.kind === 'cloud') renderWizard(); });
   es.addEventListener('templates', (e) => { S.templates = JSON.parse(e.data); if ($('#settings').classList.contains('open')) renderSettings(); });
@@ -854,6 +855,7 @@ function renderPanel(force) {
     <label class="f"><span>Reasoning</span>${effortSelect('data-field="effort"', a.effort, `Use the ${esc(modelName(a.effective_model || a.model))} setting (${effortName(S.settings.effortByModel?.[a.effective_model || a.model] || '')})`)}</label>
     <label class="f"><span>Autonomy</span>${seg('autonomy', [['ask', 'Ask first'], ['trusted', 'Trusted']], a.autonomy)}</label>
     ${isChief(a) ? '' : `<label class="f"><span>Reports to</span><select data-field="parent_id">${parents.map((p) => `<option value="${esc(p.id)}" ${p.id === a.parent_id ? 'selected' : ''}>${esc(p.icon)} ${esc(p.name)}</option>`).join('')}</select></label>`}
+    ${connPanelHTML(a)}
     <div class="f"><span>Always allowed</span><div class="tools-allowed">${a.allowed_tools.length ? a.allowed_tools.map((t) => `<span>${esc(t.replace(/^mcp__/, ''))}<button type="button" data-rm="${esc(t)}" title="Revoke">×</button></span>`).join('') : '<em class="note" style="margin:0">Nothing yet. Pick "Always" on an approval to add one.</em>'}</div></div>
     <div class="f"><span>Schedules</span><div id="sched-list"></div>
       ${a.archived ? '' : `<div class="sched-new"><input id="sched-task" placeholder="e.g. Check my inbox and summarize anything urgent" style="background:#04050a;border:1px solid var(--line-2);border-radius:11px;padding:10px 12px;outline:0">
@@ -889,6 +891,9 @@ $('#agent-panel').addEventListener('click', async (e) => {
   }
   const rm = e.target.closest('[data-rm]');
   if (rm) { await patchAgent(a.id, { allowed_tools: a.allowed_tools.filter((t) => t !== rm.dataset.rm) }); return; }
+  const cg = e.target.closest('[data-cgrant]');
+  if (cg) { const id = cg.dataset.cgrant; const cur = a.connectors || []; await patchAgent(a.id, { connectors: cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id] }); return; }
+  if (e.target.closest('[data-open-conn]')) { openConn(); return; }
   const un = e.target.closest('[data-unsched]');
   if (un) { try { await api(`/api/schedules/${un.dataset.unsched}`, { method: 'DELETE' }); } catch (err) { toast(err.message, true); } return; }
   if (e.target.closest('#sched-add')) {
@@ -1069,6 +1074,7 @@ function renderSettings() {
       ${range('throttle5h', 'One at a time above (5-hour)', 10, 100, 1, 'pct')}
       ${range('throttleWeek', 'One at a time above (weekly)', 10, 100, 1, 'pct', 'At 100% this never kicks in.')}
     </section>
+    <section><h3>🔌 Connectors</h3><p class="note">Let the Chief use your apps: Gmail, Calendar, Slack, Notion, GitHub, Shopify and 1,000+ more. ${connOn().length ? `<b>${connOn().length} on:</b> ${connOn().map((c) => esc(c.name)).join(', ')}.` : 'None on yet.'}</p><button class="btn sm primary" data-open-conn>Open connector library</button></section>
     ${providersHTML()}
     <section id="cloud-section"><h3>☁ Cloud workers <em>optional</em></h3>
       ${S.cloud?.enabled ? `<div class="kv"><span>status</span><b style="color:var(--mint)">Connected${S.cloud.lastTest?.ok === false ? ' · last test failed' : ''}</b><span>routine</span><b>${esc(S.cloud.routineId)}</b><span>token</span><b>${esc(S.cloud.tokenHint)}</b><span>inbox</span><b>${esc(S.cloud.publicUrl)}</b><span>this hour</span><b>${S.cloud.firesLastHour} / ${S.cloud.firesPerHour} jobs</b></div>
@@ -1442,6 +1448,107 @@ dlgWf.addEventListener('click', async (e) => {
     WZ.saving = false; renderWizard();
   }
 });
+
+// ═════════════════════════ connectors ═════════════════════════
+const CN = { tab: 'yours', q: '', results: null, next: null, loading: false, error: null, open: null, msg: {} };
+const POPULAR = ['Gmail', 'Google Calendar', 'Slack', 'Notion', 'GitHub', 'Linear', 'Shopify', 'Stripe', 'Google Drive', 'Airtable', 'HubSpot', 'Postgres'];
+const connAll = () => [...(S.connectors?.account || []), ...(S.connectors?.installed || [])];
+const connOn = () => connAll().filter((c) => c.on);
+const cAvatar = (name) => { const h = [...String(name)].reduce((x, ch) => (x * 31 + ch.charCodeAt(0)) % 360, 7); return `<span class="cav" style="--h:${h}">${esc(String(name).replace(/^claude\.ai /, '').trim()[0] || '?').toUpperCase()}</span>`; };
+const KIND = { remote: 'Online', 'custom-http': 'Online', npm: 'Node.js', pypi: 'Python', oci: 'Docker', custom: 'Command' };
+function connPanelHTML(a) {
+  const on = connOn(); if (!on.length) return isChief(a) ? `<div class="f"><span>Connectors</span><p class="note" style="margin:0">None on. <button type="button" class="linkish" data-open-conn>Open the connector library</button> to let the Chief use Gmail, Slack, Notion…</p></div>` : '';
+  if (isChief(a)) return `<div class="f"><span>Connectors</span><div class="cgrants">${on.map((c) => `<span class="cg on">${cAvatar(c.name)}${esc(c.name)}</span>`).join('')}<button type="button" class="cg add" data-open-conn>Manage</button></div><small class="note">The Chief can use every connector that's on, and gives them to agents that need them.</small></div>`;
+  const mine = a.connectors || [];
+  return `<div class="f"><span>Connectors</span><div class="cgrants">${on.map((c) => `<button type="button" class="cg ${mine.includes(c.id) ? 'on' : ''}" data-cgrant="${esc(c.id)}" aria-pressed="${mine.includes(c.id)}">${cAvatar(c.name)}${esc(c.name)}</button>`).join('')}</div><small class="note">Tap to give or take away. Off by default; the Chief grants what each job needs.</small></div>`;
+}
+function openConn(tab) {
+  if (tab) CN.tab = tab;
+  renderConn(); if (!$('#dlg-conn').open) $('#dlg-conn').showModal();
+  if (!S.connectors?.accountScanned) api('/api/connectors?scan=1').then((v) => { S.connectors = v; renderConn(); }).catch(() => {});
+}
+function askSel(c) { return `<select class="cn-ask" data-cask="${esc(c.id)}" ${c.on ? '' : 'disabled'}><option value="1" ${c.ask ? 'selected' : ''}>Ask me first</option><option value="0" ${c.ask ? '' : 'selected'}>Allow without asking</option></select>`; }
+function connRow(c, extra = '') {
+  return `<div class="cn-row ${c.on ? 'on' : ''}" data-cid="${esc(c.id)}">${cAvatar(c.name)}
+    <div class="cn-main"><b>${esc(c.name)}</b><small>${c.source === 'account' ? (c.status === 'connected' ? 'Claude account · connected' : c.status === 'needs-auth' ? 'Claude account · needs sign-in at claude.ai' : 'Claude account · not working') : c.source === 'claude-code' ? 'Your Claude Code server' : `${esc(KIND[c.kind] || c.kind)}${c.publisher ? ' · ' + esc(c.publisher) : ''}`}</small>${extra}</div>
+    <div class="cn-ctl">${askSel(c)}<label class="switch" title="${c.on ? 'On for the Chief' : 'Off'}"><input type="checkbox" data-con="${esc(c.id)}" ${c.on ? 'checked' : ''}><span></span></label></div></div>`;
+}
+function libCard(x) {
+  const open = CN.open === x.name; const inst = (S.connectors?.installed || []).some((i) => i.registryName === x.name);
+  return `<div class="cn-card ${open ? 'open' : ''}" data-lib="${esc(x.name)}">${cAvatar(x.title)}
+    <div class="cn-main"><b>${esc(x.title)}</b><small>${esc(x.publisher)} · ${esc(KIND[x.kind] || x.kind)}${x.needsKey ? ' · needs a key' : x.oauthLikely ? ' · may need sign-in' : ''}</small><p>${esc(x.description).slice(0, 220)}</p>
+    ${open ? `<div class="cn-form">${x.fields.length ? x.fields.map((f) => `<label class="f"><span>${esc(f.label)}${f.required ? '' : ' (optional)'}</span><input data-fk="${esc(f.key)}" type="${f.secret ? 'password' : 'text'}" autocomplete="off" placeholder="${esc(f.description || '').slice(0, 90)}" value="${esc(f.default || '')}"></label>`).join('') : '<p class="note">No keys needed.</p>'}
+      ${x.runtime ? `<p class="note">Runs on this computer with ${esc(x.runtime)}.</p>` : ''}${x.oauthLikely ? '<p class="note">⚠ This one may need a sign-in that Relay can\'t do yet. If it fails, look for it in claude.ai → Settings → Connectors instead.</p>' : ''}
+      ${x.repo ? `<p class="note"><a href="${esc(x.repo)}" target="_blank" rel="noopener">Source & docs ↗</a></p>` : ''}
+      <div class="row-actions"><button class="btn sm" data-lclose>Cancel</button><button class="btn sm primary" data-ladd="${esc(x.name)}">Add & test</button></div>${CN.msg[x.name] ? `<div class="cn-msg">${CN.msg[x.name]}</div>` : ''}</div>` : ''}</div>
+    ${open ? '' : `<button class="btn sm ${inst ? '' : 'primary'}" data-lopen="${esc(x.name)}">${inst ? 'Add again' : 'Add'}</button>`}</div>`;
+}
+function renderConn() {
+  const st = S.connectors || { account: [], installed: [] }; const body = $('#conn-body');
+  const keepQ = $('#cn-q') && document.activeElement === $('#cn-q');
+  const yours = `
+    <div class="cn-group"><div class="cn-gh"><b>From your Claude account</b><button class="linkish" data-cscan>${st.accountLoading ? 'Checking…' : 'Refresh'}</button></div>
+      ${st.account.length ? st.account.map((c) => connRow(c)).join('') : `<p class="note">${st.accountScanned ? 'None found.' : 'Checking your Claude account…'}</p>`}
+      <p class="note">Sign-in apps (Gmail, Calendar, Drive, Slack, Notion…) are easiest here: connect them at <a href="https://claude.ai/settings/connectors" target="_blank" rel="noopener">claude.ai → Settings → Connectors</a>, then tap Refresh.</p></div>
+    <div class="cn-group"><div class="cn-gh"><b>Added from the library</b></div>
+      ${st.installed.length ? st.installed.map((c) => connRow(c, `<div class="cn-tools"><button class="linkish" data-ctest="${esc(c.id)}">Test</button> · <button class="linkish" data-cdel="${esc(c.id)}">Remove</button>${c.repo ? ` · <a href="${esc(c.repo)}" target="_blank" rel="noopener">Docs</a>` : ''}${CN.msg[c.id] ? `<div class="cn-msg">${CN.msg[c.id]}</div>` : ''}</div>`)).join('') : '<p class="note">Nothing yet. Search the library above.</p>'}</div>
+    <details class="cn-group cn-custom"><summary><b>Add your own</b> <small>(a command or URL)</small></summary>
+      <label class="f"><span>Name</span><input id="cc-name" placeholder="e.g. My CRM"></label>
+      <label class="f"><span>Command or URL</span><input id="cc-target" placeholder="npx -y @acme/mcp-server   or   https://mcp.acme.com/mcp"></label>
+      <label class="f"><span>Keys (one per line, NAME=value). Sent as environment variables, or as headers for a URL</span><textarea id="cc-env" rows="2" placeholder="ACME_API_KEY=…"></textarea></label>
+      <div class="row-actions"><button class="btn sm primary" data-cadd>Add & test</button></div>${CN.msg.custom ? `<div class="cn-msg">${CN.msg.custom}</div>` : ''}</details>`;
+  const lib = `${!CN.q ? `<div class="cn-pop">${POPULAR.map((p) => `<button class="chip-btn" data-cq="${esc(p)}">${esc(p)}</button>`).join('')}</div>` : ''}
+    ${CN.loading && !CN.results ? '<p class="note">Searching…</p>' : CN.error ? `<p class="note err">${esc(CN.error)}</p>` : CN.results ? (CN.results.length ? CN.results.map(libCard).join('') + (CN.next ? '<div class="row-actions"><button class="btn sm" data-cmore>More results</button></div>' : '') : '<p class="note">No connectors found. Try another word.</p>') : '<p class="note">Search the official MCP Registry: every public connector, with new ones added daily.</p>'}`;
+  body.innerHTML = `<div class="dlg-head"><div><h2>Connectors</h2><p>Apps the Chief can use. Anything that sends, buys or deletes asks you first unless you allow it.</p></div><button class="icon-btn" data-cclose aria-label="Close">✕</button></div>
+    <input id="cn-q" class="cn-q" type="search" placeholder="Search 1,000+ connectors: Gmail, Slack, Shopify…" value="${esc(CN.q)}" autocomplete="off">
+    <div class="seg cn-tabs"><button class="${CN.tab === 'yours' ? 'on' : ''}" data-ctab="yours">Yours${connOn().length ? ` · ${connOn().length} on` : ''}</button><button class="${CN.tab === 'library' ? 'on' : ''}" data-ctab="library">Library</button></div>
+    <div class="cn-body">${CN.tab === 'yours' ? yours : lib}</div>`;
+  if (keepQ) { const q = $('#cn-q'); q.focus(); q.setSelectionRange(q.value.length, q.value.length); }
+}
+let cnTimer;
+async function cnSearch(more) {
+  CN.loading = true; CN.error = null; if (!more) { CN.results = null; CN.next = null; } renderConn();
+  try { const r = await api(`/api/connectors/search?q=${encodeURIComponent(CN.q)}${more && CN.next ? `&cursor=${encodeURIComponent(CN.next)}` : ''}`); CN.results = [...(more ? CN.results || [] : []), ...r.items]; CN.next = r.next; }
+  catch (e) { CN.error = e.message; }
+  CN.loading = false; renderConn();
+}
+const testMsg = (t) => t.ok ? `✓ Working${t.tools?.length ? `: ${t.tools.length} tools (${esc(t.tools.slice(0, 6).join(', '))}${t.tools.length > 6 ? '…' : ''})` : ''}${t.note ? ` ${esc(t.note)}` : ''}` : `✕ ${esc(t.error || 'Not working')}${t.needsAuth ? ' Check the key, or use claude.ai connectors for sign-in apps.' : ''}`;
+$('#dlg-conn').addEventListener('input', (e) => {
+  if (e.target.id !== 'cn-q') return; CN.q = e.target.value.trim(); CN.tab = 'library'; clearTimeout(cnTimer); cnTimer = setTimeout(() => cnSearch(), 350);
+});
+$('#dlg-conn').addEventListener('change', async (e) => {
+  const on = e.target.dataset.con; if (on !== undefined) { try { S.connectors = await api(`/api/connectors/${encodeURIComponent(on)}`, { method: 'POST', body: { on: e.target.checked } }); renderConn(); toast(e.target.checked ? 'On for the Chief' : 'Turned off'); } catch (err) { toast(err.message, true); } return; }
+  const ask = e.target.dataset.cask; if (ask !== undefined) { try { S.connectors = await api(`/api/connectors/${encodeURIComponent(ask)}`, { method: 'POST', body: { ask: e.target.value === '1' } }); renderConn(); } catch (err) { toast(err.message, true); } }
+});
+$('#dlg-conn').addEventListener('click', async (e) => {
+  const t = (s) => e.target.closest(s);
+  if (t('[data-cclose]')) return $('#dlg-conn').close();
+  if (t('[data-ctab]')) { CN.tab = t('[data-ctab]').dataset.ctab; renderConn(); if (CN.tab === 'library' && !CN.results) cnSearch(); return; }
+  if (t('[data-cq]')) { CN.q = t('[data-cq]').dataset.cq; CN.tab = 'library'; cnSearch(); return; }
+  if (t('[data-cmore]')) return cnSearch(true);
+  if (t('[data-cscan]')) { S.connectors = { ...(S.connectors || {}), accountLoading: true }; renderConn(); S.connectors = await api('/api/connectors?scan=1'); renderConn(); return; }
+  if (t('[data-lopen]')) { CN.open = t('[data-lopen]').dataset.lopen; renderConn(); setTimeout(() => $(`.cn-card.open input`)?.focus(), 50); return; }
+  if (t('[data-lclose]')) { CN.open = null; renderConn(); return; }
+  if (t('[data-ladd]')) {
+    const name = t('[data-ladd]').dataset.ladd; const x = CN.results.find((r) => r.name === name); const card = t('.cn-card');
+    const values = Object.fromEntries($$('[data-fk]', card).map((i) => [i.dataset.fk, i.value]));
+    t('[data-ladd]').textContent = 'Adding & testing…'; t('[data-ladd]').disabled = true;
+    try { const r = await api('/api/connectors', { method: 'POST', body: { server: x, values } }); CN.msg[r.id] = testMsg(r.test); CN.open = null; CN.tab = 'yours'; toast(`${x.title} added and on for the Chief`); }
+    catch (err) { CN.msg[name] = `✕ ${esc(err.message)}`; }
+    renderConn(); return;
+  }
+  if (t('[data-ctest]')) { const id = t('[data-ctest]').dataset.ctest; CN.msg[id] = 'Testing…'; renderConn(); try { CN.msg[id] = testMsg(await api(`/api/connectors/${encodeURIComponent(id)}/test`, { method: 'POST', body: {} })); } catch (err) { CN.msg[id] = `✕ ${esc(err.message)}`; } renderConn(); return; }
+  if (t('[data-cdel]')) { const id = t('[data-cdel]').dataset.cdel; if (!confirm('Remove this connector? Its saved keys are deleted too.')) return; await api(`/api/connectors/${encodeURIComponent(id)}`, { method: 'DELETE' }); return; }
+  if (t('[data-cadd]')) {
+    const custom = { name: $('#cc-name').value.trim(), target: $('#cc-target').value.trim(), env: $('#cc-env').value };
+    CN.msg.custom = 'Adding & testing…'; renderConn();
+    try { const r = await api('/api/connectors', { method: 'POST', body: { custom } }); CN.msg.custom = ''; CN.msg[r.id] = testMsg(r.test); toast(`${custom.name} added`); }
+    catch (err) { CN.msg.custom = `✕ ${esc(err.message)}`; }
+    renderConn();
+  }
+});
+$('#open-connectors').addEventListener('click', () => openConn());
+$('#settings').addEventListener('click', (e) => { if (e.target.closest('[data-open-conn]')) openConn(); });
 
 // ═════════════════════════ attachments: pick, drag & drop, paste ═════════════════════════
 const ATT = []; // {id, name, size, kind, uploading, rel, url, error}

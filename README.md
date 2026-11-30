@@ -24,6 +24,14 @@
 - **Claude Code** installed and logged in (`claude` works in your terminal)
 - Optional: **Tailscale**, for private remote access from your phone
 
+## Connectors
+Give the Chief access to your apps with the 🔌 button:
+- **Your Claude account's connectors** (Gmail, Google Calendar, Drive, Slack, Notion… connected at [claude.ai → Settings → Connectors](https://claude.ai/settings/connectors)) show up automatically. Turn on the ones the Chief may use.
+- **The library** searches the official [MCP Registry](https://registry.modelcontextprotocol.io): every public MCP server. Add one with your key and Relay tests it right away.
+- **Add your own**: any MCP command or URL.
+
+The Chief gets every connector that's on and gives them only to agents whose job needs them. Every other agent has none, not even your account's. Connector tools ask you first unless you choose "Allow without asking".
+
 ## Install the app (macOS)
 1. Download `Relay-x.y.z.dmg` from [Releases](../../releases), open it, and drag **Relay** into **Applications**.
 2. The app isn't signed yet, so the first time macOS says it can't verify the developer. Open **System Settings → Privacy & Security**, scroll down, and click **Open Anyway** next to Relay. After that it opens normally.

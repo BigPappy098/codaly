@@ -13,6 +13,7 @@ import crypto from 'node:crypto';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { createCloud } from './cloud.js';
+import { createConnectors } from './connectors.js';
 import { createProviders, CLAUDE_MODELS, isClaude } from './providers.js';
 import { dirs, findClaude, findChrome, findTailscale, tsEnv, osLabel, macMajor, memAvailMB as platformMemMB, nodeCommand, nodeEnv } from './platform.js';
 
@@ -87,6 +88,7 @@ CREATE TABLE IF NOT EXISTS templates(
 try { db.exec(`ALTER TABLE agents ADD COLUMN workflow_id TEXT DEFAULT 'main'`); } catch {}
 try { db.exec(`ALTER TABLE tasks ADD COLUMN files TEXT DEFAULT '[]'`); } catch {}
 try { db.exec(`ALTER TABLE tasks ADD COLUMN attachments TEXT DEFAULT '[]'`); } catch {}
+try { db.exec(`ALTER TABLE agents ADD COLUMN connectors TEXT DEFAULT '[]'`); } catch {}
 try { db.exec(`ALTER TABLE agents ADD COLUMN effort TEXT DEFAULT ''`); } catch {}
 if (!db.prepare("SELECT id FROM workflows WHERE id='main'").get()) db.prepare("INSERT INTO workflows(id,name,icon,hue,sort,created_at) VALUES('main','Main','♛',82,0,?)").run(Date.now());
 try { db.exec(`ALTER TABLE agents ADD COLUMN workstation TEXT DEFAULT 'isolated'`); } catch {}
@@ -98,6 +100,9 @@ const now = () => Date.now();
 const kvGet = (k, d) => { const r = q('SELECT v FROM kv WHERE k=?').get(k); return r ? JSON.parse(r.v) : d; };
 const kvSet = (k, v) => q('INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v').run(k, JSON.stringify(v));
 const providers = createProviders({ kvGet, kvSet });
+const connectors = createConnectors({ kvGet, kvSet, claudeBin: CLAUDE, cwd: WORKSPACES, env: { ...process.env, ANTHROPIC_API_KEY: '' } });
+const pushConnectors = () => broadcast('connectors', connectors.publicState());
+connectors.scanAccount().then(pushConnectors); setInterval(() => connectors.scanAccount().then(pushConnectors), 30 * 60e3);
 
 // Everything adjustable from the dashboard's Settings panel.
 const DEFAULT_SETTINGS = {
@@ -176,7 +181,7 @@ const EFFORTS = ['', 'low', 'medium', 'high', 'xhigh', 'max'];
 // an agent's own override wins; otherwise the user's preset for the model it's actually running on
 // reasoning level only applies to Claude models
 const effortFor = (a) => (isClaude(effectiveModel(a.model)) ? a.effort || settings.effortByModel?.[effectiveModel(a.model)] || '' : '');
-const publicAgent = (a) => ({ ...a, effective_model: effectiveModel(a.model), effective_effort: effortFor(a), allowed_tools: JSON.parse(a.allowed_tools || '[]'), running: running.has(a.id),
+const publicAgent = (a) => ({ ...a, effective_model: effectiveModel(a.model), effective_effort: effortFor(a), allowed_tools: JSON.parse(a.allowed_tools || '[]'), connectors: JSON.parse(a.connectors || '[]'), running: running.has(a.id),
   ws_status: a.workstation === 'isolated' ? (wsState.get(a.id) || 'none') : 'host' });
 function pushAgent(id) { const a = getAgent(id); if (a) broadcast('agent', publicAgent(a)); }
 function pushTask(id) { const t = getTask(id); if (t) { broadcast('task', t); cloud?.onTaskUpdate(t); } }
@@ -363,7 +368,7 @@ async function screenshot(id, width = 560) {
 
 // ───────────────────────── agents ─────────────────────────
 const HUES = [195, 265, 330, 150, 25, 55, 290, 175, 0, 230, 110, 310];
-function createAgent({ name, role, instructions = '', icon, model, kind = 'standing', autonomy = 'ask', workstation = settings.defaultComputer, ws_mode = settings.defaultComputerMode, computer, workflow_id = 'main', parent_id, created_by = 'user', id }) {
+function createAgent({ name, role, instructions = '', icon, model, kind = 'standing', autonomy = 'ask', workstation = settings.defaultComputer, ws_mode = settings.defaultComputerMode, computer, workflow_id = 'main', parent_id, created_by = 'user', id, connectors: grants = [] }) {
   if (!getWf(workflow_id) || getWf(workflow_id).archived) throw new Error('No such workflow');
   if (parent_id === undefined) parent_id = chiefOf(workflow_id);
   if (parent_id && wfOf(parent_id) !== workflow_id) throw new Error('An agent must report to someone in its own workflow.');
@@ -382,6 +387,8 @@ function createAgent({ name, role, instructions = '', icon, model, kind = 'stand
     validModel(model) ? model : settings.defaultModel, parent_id, created_by,
     kind === 'oneoff' ? 'oneoff' : kind === 'chief' ? 'chief' : kind === 'cloud' ? 'cloud' : 'standing', autonomy === 'trusted' ? 'trusted' : 'ask', 'idle', now(),
     workstation === 'host' ? 'host' : workstation === 'cloud' ? 'cloud' : 'isolated', ws_mode === 'desktop' ? 'desktop' : 'light', workflow_id);
+  const okGrants = (Array.isArray(grants) ? grants : []).map(String).filter((g) => connectors.isEnabled(g));
+  if (okGrants.length) q('UPDATE agents SET connectors=? WHERE id=?').run(JSON.stringify([...new Set(okGrants)]), id);
   fs.mkdirSync(path.join(WORKSPACES, id), { recursive: true });
   fs.mkdirSync(sharedDir(workflow_id), { recursive: true });
   const a = getAgent(id);
@@ -529,7 +536,7 @@ ${links.length ? `   BRIDGES: you can hand work to these other workflows' Chiefs
 5. Keep the team lean: use kind "oneoff" for single jobs, and retire agents that are no longer useful. Choosing each agent's model and computer is your call, based on the job. Models available (pass the id as create_agent's "model"):
 ${providers.catalog().map((m) => `     - "${m.id}": ${m.label}, ${m.use === 'limited' ? `LIMITED by the user: ${m.userNote || 'use only where clearly appropriate'}` : m.userNote ? `${m.userNote} (use for anything)` : `${m.note} (use for anything)`}`).join('\n')}
    Respect each model's limits and notes. Weigh capability, speed and cost for each job. You don't set reasoning effort: the user's per-model reasoning settings apply automatically. All agents share the user's usage limits.
-${a.instructions ? `\nStanding instructions from the user:\n${a.instructions}` : ''}`;
+${connectorNote(a)}${a.instructions ? `\nStanding instructions from the user:\n${a.instructions}` : ''}`;
   }
   return `${common}
 
@@ -537,7 +544,7 @@ You are "${a.name}" ${a.icon}. Your role: ${a.role}
 You report to: ${manager ? `${manager.name} (${manager.id})` : 'the user'}.
 ${a.kind === 'oneoff' ? 'You are a one-off agent: finish your task thoroughly, then you will be retired.' : 'You are a standing specialist: you keep your memory between tasks.'}
 You may create helper agents or delegate to teammates when that clearly helps, but don't over-delegate.
-${a.instructions ? `\nStanding instructions:\n${a.instructions}` : ''}`;
+${connectorNote(a)}${a.instructions ? `\nStanding instructions:\n${a.instructions}` : ''}`;
 }
 
 // ───────────────────────── schedules ─────────────────────────
@@ -698,6 +705,9 @@ async function startRun(agent, task) {
   const runModel = effectiveModel(agent.model);
   let setup; try { setup = providers.runSetup(runModel); } catch (e) { return failTask(agent, task, e.message); }
   if (setup.gateway) disallowed = [...disallowed, 'WebSearch']; // Anthropic's server-side web search isn't available through other providers
+  // connectors: the Chief gets every one that's on; others only what they were given. Account connectors are switched off unless granted.
+  const conn = connectors.forAgent(agent, { gateway: !!setup.gateway });
+  Object.assign(mcp.mcpServers, conn.mcpServers); allowed.push(...conn.allow); disallowed = [...disallowed, ...conn.deny];
   const prompt = task.type === 'report' ? task.body : `[Task #${task.id} from ${fromLabel}]\n${task.body}`;
   const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
     '--model', setup.model,
@@ -708,6 +718,7 @@ async function startRun(agent, task) {
     '--allowedTools', allowed.join(','),
     ...(disallowed.length ? ['--disallowedTools', disallowed.join(',')] : []),
     ...(agent.workstation === 'host' ? ['--add-dir', sharedDir(agent.workflow_id)] : []),
+    ...(conn.strict ? ['--strict-mcp-config'] : []),
   ];
   const effort = setup.gateway ? '' : effortFor(agent); if (effort) args.push('--effort', effort);
   if (agent.session_id) args.push('--resume', agent.session_id);
@@ -789,6 +800,14 @@ async function startRun(agent, task) {
     }
     pump();
   });
+}
+
+// What an agent is told about its connectors (apps it can use through tools)
+function connectorNote(a) {
+  const all = connectors.enabledList(); if (!all.length) return '';
+  const mine = a.kind === 'chief' ? all : all.filter((c) => JSON.parse(a.connectors || '[]').includes(c.id));
+  if (!mine.length) return '';
+  return `\nCONNECTORS (apps you can use through their tools; the user may need to approve each use):\n${mine.map((c) => `- ${c.name} [id: ${c.id}]${c.description ? `: ${c.description}` : ''}`).join('\n')}\n${a.kind === 'chief' ? 'Only give an agent a connector (create_agent "connectors": [ids]) when its job truly needs that app. Never hand out email, payments or accounts casually.\n' : ''}`;
 }
 
 // ── user attachments + follow-ups
@@ -993,7 +1012,7 @@ function snapshot() {
     tasks: q('SELECT * FROM tasks ORDER BY id DESC LIMIT 300').all(),
     approvals: q(`SELECT * FROM approvals WHERE status='pending' ORDER BY ts`).all().map(publicApproval),
     schedules: listSchedules(),
-    workflows: listWorkflows(), bridges: listBridges(), templates: listTemplates(), cloud: cloud?.publicState(), providers: providers.publicState(), catalog: providers.catalog(),
+    workflows: listWorkflows(), bridges: listBridges(), templates: listTemplates(), cloud: cloud?.publicState(), providers: providers.publicState(), catalog: providers.catalog(), connectors: connectors.publicState(),
     settings, rateLimit, capacity: capacity(), models: modelStatus(), limits: { idleMinutes: settings.idleMinutes, shared: SHARED, owner: OWNER, remoteUrl: REMOTE_URL, dataDir: DATA },
   };
 }
@@ -1063,6 +1082,7 @@ const routes = [
       ws_mode: ['light', 'desktop'].includes(b.ws_mode) ? b.ws_mode : a.ws_mode,
       parent_id: a.kind === 'chief' ? null : (b.parent_id && getAgent(b.parent_id) && b.parent_id !== id && wfOf(b.parent_id) === a.workflow_id ? b.parent_id : a.parent_id),
       allowed_tools: Array.isArray(b.allowed_tools) ? JSON.stringify(b.allowed_tools) : a.allowed_tools };
+    if (Array.isArray(b.connectors) && a.kind !== 'chief') q('UPDATE agents SET connectors=? WHERE id=?').run(JSON.stringify([...new Set(b.connectors.map(String))]), id);
     q('UPDATE agents SET name=?,icon=?,role=?,instructions=?,model=?,effort=?,autonomy=?,workstation=?,parent_id=?,allowed_tools=? WHERE id=?')
       .run(f.name, f.icon, f.role, f.instructions, f.model, f.effort ?? '', f.autonomy, f.workstation, f.parent_id, f.allowed_tools, id);
     if (a.workstation === 'isolated' && f.workstation === 'host' && wsInfo.has(id)) sleepWorkstation(id);
@@ -1147,6 +1167,36 @@ const routes = [
     broadcast('providers', { providers: st, catalog: providers.catalog() }); json(res, 200, st);
   }],
   ['GET', /^\/api\/providers\/(openrouter|local)\/models$/, async (req, res, [p]) => json(res, 200, { models: await providers.listModels(p) })],
+  ['GET', /^\/api\/connectors$/, async (req, res, _, url) => { if (url.searchParams.get('scan')) await connectors.scanAccount(true); json(res, 200, connectors.publicState()); }],
+  ['GET', /^\/api\/connectors\/search$/, async (req, res, _, url) => {
+    try { json(res, 200, await connectors.search(String(url.searchParams.get('q') || '').slice(0, 80), url.searchParams.get('cursor'))); }
+    catch (e) { json(res, 502, { error: e.message }); }
+  }],
+  ['POST', /^\/api\/connectors$/, async (req, res) => {
+    const b = await body(req);
+    try {
+      let entry;
+      if (b.custom) {
+        const c = b.custom; const isUrl = /^https?:\/\//.test(String(c.target || '').trim());
+        if (!c.name || !c.target) throw new Error('Give it a name and a command or URL.');
+        const parts = String(c.target).trim().match(/"[^"]*"|\S+/g).map((x) => x.replace(/^"|"$/g, ''));
+        const kv = String(c.env || '').split('\n').map((l) => l.trim()).filter(Boolean).map((l) => { const i = l.indexOf('='); return i > 0 ? [l.slice(0, i).trim(), l.slice(i + 1).trim()] : null; }).filter(Boolean);
+        entry = isUrl ? { title: c.name, kind: 'custom-http', transport: 'http', url: parts[0], headers: [], fields: kv.map(([k]) => ({ key: `header:${k}`, label: k, secret: true, required: true })) }
+          : { title: c.name, kind: 'custom', command: parts[0], cmdArgs: parts.slice(1), fields: kv.map(([k]) => ({ key: `env:${k}`, label: k, secret: true, required: true })) };
+        b.values = Object.fromEntries(kv.map(([k, v]) => [isUrl ? `header:${k}` : `env:${k}`, v]));
+      } else entry = connectors.normalize(b.server);
+      if (!entry) throw new Error('Relay can\'t run this connector (no supported package or URL).');
+      const it = connectors.install(entry, b.values || {}, { custom: !!b.custom });
+      pushConnectors(); json(res, 200, { ok: true, id: it.id, test: await connectors.test(it.id) });
+    } catch (e) { json(res, 400, { error: e.message }); }
+  }],
+  ['POST', /^\/api\/connectors\/([^/]+)$/, async (req, res, [id]) => {
+    try { connectors.update(decodeURIComponent(id), await body(req)); pushConnectors(); json(res, 200, connectors.publicState()); } catch (e) { json(res, 400, { error: e.message }); }
+  }],
+  ['POST', /^\/api\/connectors\/([^/]+)\/test$/, async (req, res, [id]) => {
+    try { json(res, 200, await connectors.test(decodeURIComponent(id))); } catch (e) { json(res, 400, { error: e.message }); }
+  }],
+  ['DELETE', /^\/api\/connectors\/([^/]+)$/, (req, res, [id]) => { connectors.remove(decodeURIComponent(id)); pushConnectors(); json(res, 200, { ok: true }); }],
   ['POST', /^\/api\/providers\/test$/, async (req, res) => json(res, 200, await providers.test(CLAUDE, (await body(req)).model))],
   ['POST', /^\/api\/workflows$/, async (req, res) => { const b = await body(req); json(res, 200, { workflow: createWorkflow(b) }); }],
   ['PATCH', /^\/api\/workflows\/([\w-]+)$/, async (req, res, [id]) => {
@@ -1203,8 +1253,11 @@ const routes = [
   ['POST', /^\/internal\/agents$/, async (req, res, _, __, caller) => {
     const b = await body(req);
     if (b.model && !validModel(b.model)) return json(res, 400, { error: `Model "${b.model}" isn't available. Use one of: ${providers.catalog().map((m) => m.id).join(', ')}` });
+    const mine = caller.kind === 'chief' ? connectors.enabledList().map((c) => c.id) : JSON.parse(caller.connectors || '[]');
+    const bad = (Array.isArray(b.connectors) ? b.connectors : []).filter((g) => !mine.includes(g));
+    if (bad.length) return json(res, 400, { error: `You can't give connector(s) ${bad.join(', ')}. Available to you: ${mine.join(', ') || 'none'}.` });
     const a = createAgent({ name: b.name, role: b.role, instructions: b.instructions, icon: b.icon, model: b.model, workstation: b.workstation, computer: b.computer, workflow_id: caller.workflow_id,
-      kind: b.kind === 'oneoff' ? 'oneoff' : 'standing', autonomy: caller.autonomy, parent_id: caller.id, created_by: caller.id });
+      kind: b.kind === 'oneoff' ? 'oneoff' : 'standing', autonomy: caller.autonomy, parent_id: caller.id, created_by: caller.id, connectors: b.connectors });
     json(res, 200, { agent: a });
   }],
   ['POST', /^\/internal\/delegate$/, async (req, res, _, __, caller) => {

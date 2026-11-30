@@ -47,6 +47,7 @@ const TOOLS = [
         icon: { type: 'string', description: 'A single emoji for the dashboard.' },
         model: { type: 'string', description: 'A model id from the "Models available" list in your instructions (e.g. "sonnet"). ' +  'Default per the user\'s settings. haiku: simple/fast jobs. sonnet: most work. opus: hard reasoning. fable: the most capable, for the hardest work (falls back automatically when its allowance runs out).' },
         kind: { type: 'string', enum: ['standing', 'oneoff'] },
+        connectors: { type: 'array', items: { type: 'string' }, description: 'Connector ids from your CONNECTORS list this agent may use (e.g. Gmail). Only what its job needs.' },
         computer: { type: 'string', enum: ['light', 'desktop', 'host', 'cloud'], description: 'light (default): its own sandboxed Linux computer with a headless browser; cheap on memory; best for web, research and code. desktop: the same plus a full desktop the user can watch and take over; only for GUI apps or when the user must log in. host: works directly on the user\'s real machine and files; only when the job needs them. cloud (only if the user set up cloud workers): runs on Anthropic\'s cloud for heavy self-contained jobs; retires itself when done.' },
       },
       required: ['name', 'role'],

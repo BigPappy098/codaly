@@ -43,6 +43,7 @@
     <button class="chip-btn working-chip" id="m-working" data-zero><span class="spin"></span><b>0</b></button>
     <button class="chip-btn needs-chip" id="m-needs" data-zero>! <b>0</b></button>
     <button class="btn pause" id="pause" title="Pause: no new tasks start"><span class="dot"></span><span class="lbl">Running</span></button>
+    <button class="btn icon" id="open-connectors" title="Connectors" aria-label="Connectors"><svg viewBox="0 0 24 24" width="19" height="19"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M9 7V3M15 7V3M7 7h10v4a5 5 0 01-10 0V7zM12 16v5"/></svg></button>
     <button class="btn icon" id="open-settings" title="Settings" aria-label="Settings"><svg viewBox="0 0 24 24" width="19" height="19"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z"/><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg></button>
   </div>
 </header>
@@ -163,6 +164,7 @@
 
 <dialog id="dlg-file"><div class="fv-head"><div class="fv-title" id="fv-title"></div><a class="btn sm" id="fv-dl" download>⬇ Download</a><button class="icon-btn" id="fv-close" aria-label="Close">✕</button></div><div class="fv-body" id="fv-body"></div></dialog>
 
+<dialog id="dlg-conn"><div class="dlg conn" id="conn-body"></div></dialog>
 <dialog id="dlg-setup"><div class="dlg" id="setup-body"></div></dialog>
 <div class="update-bar" id="update-bar" hidden></div>
 
