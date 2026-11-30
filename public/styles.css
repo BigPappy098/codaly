@@ -613,3 +613,23 @@ dialog::backdrop{background:#02030680;backdrop-filter:blur(6px)}
   .scrim{background:#020306b3}
   dialog::backdrop{background:#020306b3}
 }
+
+/* providers */
+.prov{margin-top:12px;padding:12px 13px;border-radius:14px;border:1px solid var(--line);background:var(--card)}
+.prov-h{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.prov-h b{font:600 14px var(--display)}
+.pill{font:600 9.5px var(--mono);letter-spacing:.06em;text-transform:uppercase;padding:3px 7px;border-radius:6px;background:#ffb5471a;color:var(--amber)}
+.pill.ok{background:#3ee6a81a;color:var(--mint)}
+.pv-toggle{margin-left:auto;display:flex;gap:6px;align-items:center;font-size:12.5px;color:var(--muted);cursor:pointer}
+.pv-toggle input{accent-color:var(--lime)}
+.pv-chips{display:flex;flex-wrap:wrap;gap:6px}
+.pv-chip{font:11.5px var(--mono);padding:3px 8px;border-radius:7px;background:#38e0ff14;color:var(--cyan);display:flex;gap:6px;align-items:center}
+.pv-chip button{color:var(--muted)}
+.pv-search{margin-top:8px;background:#04050a;border:1px solid var(--line-2);border-radius:10px;padding:8px 10px;outline:0;width:100%}
+.pv-list{max-height:240px;overflow-y:auto;margin-top:6px;border:1px solid var(--line);border-radius:10px}
+.pv-item{display:flex;gap:9px;align-items:flex-start;padding:7px 10px;border-bottom:1px solid var(--line);font-size:12.5px;cursor:pointer}
+.pv-item:last-child{border-bottom:0}
+.pv-item input{margin-top:3px;accent-color:var(--lime)}
+.pv-item b{font:500 12px var(--mono)}
+.pv-item small{display:block;color:var(--dim);font-size:11px}
+.menu .exp{font:600 9px var(--mono);color:var(--amber);font-style:normal;text-transform:uppercase;margin-left:4px}

@@ -15,6 +15,7 @@
 - **Schedules:** recurring or one-time tasks for any agent.
 - **Automatic capacity:** runs as many agents as the machine's free memory allows, and slows down when plan usage gets high.
 - **☁ Cloud workers (optional):** the Chief can send heavy, self-contained jobs to Anthropic's cloud through a Claude Code routine, with live progress, questions and results coming straight back. A setup wizard walks you through it.
+- **AI providers:** run Claude models on your own Claude Code login (default) or an Anthropic API key, and optionally add **OpenRouter** or **local models** (Ollama, LM Studio, llama.cpp, vLLM). The Chief picks from every model you enable. Non-Claude models are experimental: Anthropic doesn't support them in Claude Code, and many are weaker at agent work.
 - **Model control** per agent (Haiku, Sonnet, Opus, Fable), with automatic fallback when a model's allowance runs out.
 - **Mobile-friendly UI:** bottom tabs, bottom sheets, pinch-zoom flow, and compact approvals.
 
@@ -61,6 +62,18 @@ Let the Chief hand heavy jobs (big research sweeps, scraping, data crunching, bu
 - **How it works:** nothing sits in your flow until it's needed. When a job calls for it, the Chief creates a ☁ cloud worker for that job (or you can, from *New agent*), and it retires itself when the job is done. Relay fires the routine with the task plus a reporting protocol, and the cloud session reports progress, asks questions (answered in Relay's approvals tray) and sends its result and files back. Files land in the workflow's shared folder under `cloud/`.
 - **Limits:** 30 jobs an hour per routine. Cloud jobs start fresh every time and can't see your files. Anthropic's routines API is experimental and may change.
 
+## AI providers
+Settings → 🔌 AI providers. Every agent is a Claude Code process; this chooses what it talks to.
+
+| Provider | How | Notes |
+|---|---|---|
+| Claude, your login (default) | Your installed Claude Code's sign-in | Uses your Claude plan |
+| Claude, API key | Anthropic API key | Billed per use |
+| OpenRouter | OpenRouter key + chosen models | Non-Claude models experimental |
+| Local | Ollama / LM Studio / custom server address + chosen models | Experimental; needs a capable model with tool use and 64k+ context |
+
+Keys stay on your machine and are never sent to the dashboard. Relay strips any API key inherited from the environment, so an agent on your login never silently bills an API account. For non-Claude models Relay points every Claude Code model slot at the chosen model and turns off Claude-only features (reasoning level, web search, pre-release betas, thinking requests).
+
 ## Configuration
 Most settings are in the dashboard (⚙). Environment variables: `PORT` (4777), `HOST` (127.0.0.1), `MAX_AGENTS` (30), `CLAUDE_BIN` (claude), `RELAY_OWNER`, `PUBLIC_URL`.
 
@@ -72,6 +85,7 @@ Relay drives the Claude Code CLI using whatever authentication that CLI has. Use
 npm run test:ui       # dashboard on desktop, tablet and phone sizes (no AI usage)
 npm run test:agents   # real agents on Haiku: light computers, workflows, bridges (small usage)
 npm run test:cloud    # cloud workers against a local mock of the routines API (no usage)
+npm run test:providers # providers against a local mock model server (no usage)
 ```
 All need Relay running. For `test:cloud`, start Relay with `RELAY_CLOUD_API=http://127.0.0.1:4799 RELAY_CLOUD_ALLOW_LOCAL=1` (test-only settings). Screenshots land in `tests/output/`.
 
@@ -79,6 +93,8 @@ All need Relay running. For `test:cloud`, start Relay with `RELAY_CLOUD_API=http
 ```
 server.js            orchestrator: agents, tasks, approvals, schedules, computers, workflows, HTTP + SSE
 cloud.js             optional cloud workers: routine firing, public job inbox, setup API
+providers.js         AI providers: model catalog, per-agent backend setup, model lists, connection tests
+platform.js          Linux/macOS differences: folders, finding Claude Code/Chrome/Tailscale, memory
 mcp-team.js          MCP server giving agents team tools (create, delegate, ask, schedule)
 mcp-workstation.js   MCP server giving agents control of their computer (shell, files, screen, input)
 public/              dashboard (vanilla JS, no build step)

@@ -13,6 +13,7 @@ import crypto from 'node:crypto';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { createCloud } from './cloud.js';
+import { createProviders, CLAUDE_MODELS, isClaude } from './providers.js';
 import { dirs, findClaude, findChrome, findTailscale, memAvailMB as platformMemMB, nodeCommand, nodeEnv } from './platform.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -92,6 +93,7 @@ const q = (sql) => db.prepare(sql);
 const now = () => Date.now();
 const kvGet = (k, d) => { const r = q('SELECT v FROM kv WHERE k=?').get(k); return r ? JSON.parse(r.v) : d; };
 const kvSet = (k, v) => q('INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v').run(k, JSON.stringify(v));
+const providers = createProviders({ kvGet, kvSet });
 
 // Everything adjustable from the dashboard's Settings panel.
 const DEFAULT_SETTINGS = {
@@ -110,7 +112,8 @@ const DEFAULT_SETTINGS = {
 const SETTING_RANGES = { reserveMB: [300, 8000], maxParallel: [1, 20], maxComputers: [1, 12], computerMemMB: [512, 8192], idleMinutes: [1, 240], throttle5h: [10, 100], throttleWeek: [10, 100] };
 let settings = { ...DEFAULT_SETTINGS, ...kvGet('settings', {}) };
 // "fable" means: Fable while you have Fable allowance, otherwise settings.fableFallback until it resets.
-const MODELS = ['haiku', 'sonnet', 'opus', 'fable'];
+const MODELS = CLAUDE_MODELS; // Claude family; other providers' models come from providers.catalog()
+const validModel = (m) => CLAUDE_MODELS.includes(m) || providers.isAvailable(m);
 let fableUntil = kvGet('fableUntil', 0);
 const fableAvailable = () => now() >= fableUntil;
 const effectiveModel = (m) => (m === 'fable' && !fableAvailable() ? settings.fableFallback : m);
@@ -167,7 +170,8 @@ function emit(agentId, kind, data) {
 const modelStatus = () => ({ fableAvailable: fableAvailable(), fableUntil, fallback: settings.fableFallback });
 const EFFORTS = ['', 'low', 'medium', 'high', 'xhigh', 'max'];
 // an agent's own override wins; otherwise the user's preset for the model it's actually running on
-const effortFor = (a) => a.effort || settings.effortByModel?.[effectiveModel(a.model)] || '';
+// reasoning level only applies to Claude models
+const effortFor = (a) => (isClaude(effectiveModel(a.model)) ? a.effort || settings.effortByModel?.[effectiveModel(a.model)] || '' : '');
 const publicAgent = (a) => ({ ...a, effective_model: effectiveModel(a.model), effective_effort: effortFor(a), allowed_tools: JSON.parse(a.allowed_tools || '[]'), running: running.has(a.id),
   ws_status: a.workstation === 'isolated' ? (wsState.get(a.id) || 'none') : 'host' });
 function pushAgent(id) { const a = getAgent(id); if (a) broadcast('agent', publicAgent(a)); }
@@ -371,7 +375,7 @@ function createAgent({ name, role, instructions = '', icon, model, kind = 'stand
   q(`INSERT INTO agents(id,name,icon,hue,role,instructions,model,parent_id,created_by,kind,autonomy,status,created_at,workstation,ws_mode,workflow_id)
      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
     id, String(name).slice(0, 40), icon || '✦', HUES[n % HUES.length], String(role).slice(0, 200), instructions || '',
-    MODELS.includes(model) ? model : settings.defaultModel, parent_id, created_by,
+    validModel(model) ? model : settings.defaultModel, parent_id, created_by,
     kind === 'oneoff' ? 'oneoff' : kind === 'chief' ? 'chief' : kind === 'cloud' ? 'cloud' : 'standing', autonomy === 'trusted' ? 'trusted' : 'ask', 'idle', now(),
     workstation === 'host' ? 'host' : workstation === 'cloud' ? 'cloud' : 'isolated', ws_mode === 'desktop' ? 'desktop' : 'light', workflow_id);
   fs.mkdirSync(path.join(WORKSPACES, id), { recursive: true });
@@ -518,7 +522,9 @@ You are the CHIEF OF STAFF. The user talks to you directly. Your job:
 ${cloud?.enabled() ? `   ☁ CLOUD: for heavy, long or parallel self-contained work (big research sweeps, scraping, data crunching, builds), create an agent with create_agent computer: "cloud" (give it a name for the job, e.g. "Vacuum research") and delegate_task to it. It runs on Anthropic's cloud (4 CPU, 16 GB, Chrome, full internet) instead of this machine, starts fresh (no memory), can't see your team or the user's files, and retires itself when its job is done. Give complete instructions and say which files to send back. Several can run at once (limit ${cloud.publicState().firesPerHour} jobs/hour). Its usage counts against the user's plan. Don't create one unless the work needs it.` : ''}
 ${links.length ? `   BRIDGES: you can hand work to these other workflows' Chiefs with mcp__team__message_workflow (asynchronous; the result comes back to you like a delegated task):\n${links.map((w) => `     - ${w.id}: ${w.icon} ${w.name}`).join('\n')}\n   Use them when the work belongs to that workflow. Don't use them for things your own team can do.` : '   This workflow has no bridges to other workflows, so it works alone.'}
 4. When results come back, check them, combine them, and give the user a crisp report.
-5. Keep the team lean: use kind "oneoff" for single jobs, and retire agents that are no longer useful. Choosing each agent's model and computer is your call, based on the job: "haiku" for simple, fast jobs, "sonnet" for most work, "opus" for hard reasoning, "fable" (the most capable; falls back automatically when its allowance is used up) for the hardest work. You don't set reasoning effort: the user's per-model reasoning settings apply automatically. All agents share the user's usage limits.
+5. Keep the team lean: use kind "oneoff" for single jobs, and retire agents that are no longer useful. Choosing each agent's model and computer is your call, based on the job. Models available (pass the id as create_agent's "model"):
+${providers.catalog().map((m) => `     - "${m.id}": ${m.label}, ${m.note}${m.experimental ? ' [EXPERIMENTAL: weaker at tool use and team work; give it simple, well-scoped jobs]' : ''}`).join('\n')}
+   You don't set reasoning effort: the user's per-model reasoning settings apply automatically. All agents share the user's usage limits.
 ${a.instructions ? `\nStanding instructions from the user:\n${a.instructions}` : ''}`;
   }
   return `${common}
@@ -685,9 +691,11 @@ async function startRun(agent, task) {
   allowed.push(...JSON.parse(agent.allowed_tools || '[]'));
 
   const runModel = effectiveModel(agent.model);
+  let setup; try { setup = providers.runSetup(runModel); } catch (e) { return failTask(agent, task, e.message); }
+  if (setup.gateway) disallowed = [...disallowed, 'WebSearch']; // Anthropic's server-side web search isn't available through other providers
   const prompt = task.type === 'report' ? task.body : `[Task #${task.id} from ${fromLabel}]\n${task.body}`;
   const args = ['-p', '--output-format', 'stream-json', '--verbose',
-    '--model', runModel,
+    '--model', setup.model,
     '--permission-mode', 'default',
     '--append-system-prompt', systemPrompt(agent),
     '--mcp-config', JSON.stringify(mcp),
@@ -696,11 +704,11 @@ async function startRun(agent, task) {
     ...(disallowed.length ? ['--disallowedTools', disallowed.join(',')] : []),
     ...(agent.workstation === 'host' ? ['--add-dir', sharedDir(agent.workflow_id)] : []),
   ];
-  const effort = effortFor(agent); if (effort) args.push('--effort', effort);
+  const effort = setup.gateway ? '' : effortFor(agent); if (effort) args.push('--effort', effort);
   if (agent.session_id) args.push('--resume', agent.session_id);
 
   const proc = spawn(CLAUDE, args, { cwd, stdio: ['pipe', 'pipe', 'pipe'],
-    env: { ...process.env, MCP_TOOL_TIMEOUT: String(24 * 3600 * 1000), CLAUDE_CODE_ENTRYPOINT: 'relay' } });
+    env: { ...setup.env, MCP_TOOL_TIMEOUT: String(24 * 3600 * 1000), CLAUDE_CODE_ENTRYPOINT: 'relay' } });
   proc.stdin.end(prompt);
   running.set(agent.id, { proc, taskId: task.id });
   setStatus(agent.id, 'working', task.type === 'report' ? 'Reviewing a result' : `Task #${task.id}: ${task.title}`);
@@ -891,7 +899,7 @@ function snapshot() {
     tasks: q('SELECT * FROM tasks ORDER BY id DESC LIMIT 300').all(),
     approvals: q(`SELECT * FROM approvals WHERE status='pending' ORDER BY ts`).all().map(publicApproval),
     schedules: listSchedules(),
-    workflows: listWorkflows(), bridges: listBridges(), templates: listTemplates(), cloud: cloud?.publicState(),
+    workflows: listWorkflows(), bridges: listBridges(), templates: listTemplates(), cloud: cloud?.publicState(), providers: providers.publicState(), catalog: providers.catalog(),
     settings, rateLimit, capacity: capacity(), models: modelStatus(), limits: { idleMinutes: settings.idleMinutes, shared: SHARED, owner: OWNER, remoteUrl: REMOTE_URL, dataDir: DATA },
   };
 }
@@ -954,7 +962,7 @@ const routes = [
   ['PATCH', /^\/api\/agents\/([\w-]+)$/, async (req, res, [id]) => {
     const b = await body(req); const a = getAgent(id); if (!a) return json(res, 404, { error: 'not found' });
     const f = { name: b.name ?? a.name, icon: b.icon ?? a.icon, role: b.role ?? a.role, instructions: b.instructions ?? a.instructions,
-      model: MODELS.includes(b.model) ? b.model : a.model,
+      model: validModel(b.model) ? b.model : a.model,
       effort: EFFORTS.includes(b.effort) ? b.effort : a.effort,
       autonomy: ['ask', 'trusted'].includes(b.autonomy) ? b.autonomy : a.autonomy,
       workstation: ['isolated', 'host'].includes(b.workstation) ? b.workstation : a.workstation,
@@ -1020,6 +1028,12 @@ const routes = [
     try { if (fs.statSync(f).size > 2e6) fs.writeFileSync(f, fs.readFileSync(f, 'utf8').slice(-1e6)); } catch {}
     json(res, 200, { ok: true });
   }],
+  ['POST', /^\/api\/providers$/, async (req, res) => {
+    const st = providers.update(await body(req));
+    broadcast('providers', { providers: st, catalog: providers.catalog() }); json(res, 200, st);
+  }],
+  ['GET', /^\/api\/providers\/(openrouter|local)\/models$/, async (req, res, [p]) => json(res, 200, { models: await providers.listModels(p) })],
+  ['POST', /^\/api\/providers\/test$/, async (req, res) => json(res, 200, await providers.test(CLAUDE, (await body(req)).model))],
   ['POST', /^\/api\/workflows$/, async (req, res) => { const b = await body(req); json(res, 200, { workflow: createWorkflow(b) }); }],
   ['PATCH', /^\/api\/workflows\/([\w-]+)$/, async (req, res, [id]) => {
     const b = await body(req); const w = getWf(id); if (!w) return json(res, 404, { error: 'not found' });
@@ -1043,7 +1057,7 @@ const routes = [
     for (const [k, [lo, hi]] of Object.entries(SETTING_RANGES)) {
       if (b[k] !== undefined && Number.isFinite(Number(b[k]))) settings[k] = Math.round(Math.max(lo, Math.min(hi, Number(b[k]))));
     }
-    if (MODELS.includes(b.defaultModel)) settings.defaultModel = b.defaultModel;
+    if (validModel(b.defaultModel)) settings.defaultModel = b.defaultModel;
     if (['opus', 'sonnet', 'haiku'].includes(b.fableFallback)) settings.fableFallback = b.fableFallback;
     if (b.effortByModel && typeof b.effortByModel === 'object') for (const m of MODELS) if (EFFORTS.includes(b.effortByModel[m])) settings.effortByModel = { ...settings.effortByModel, [m]: b.effortByModel[m] };
     if (['isolated', 'host'].includes(b.defaultComputer)) settings.defaultComputer = b.defaultComputer;
@@ -1074,6 +1088,7 @@ const routes = [
   }],
   ['POST', /^\/internal\/agents$/, async (req, res, _, __, caller) => {
     const b = await body(req);
+    if (b.model && !validModel(b.model)) return json(res, 400, { error: `Model "${b.model}" isn't available. Use one of: ${providers.catalog().map((m) => m.id).join(', ')}` });
     const a = createAgent({ name: b.name, role: b.role, instructions: b.instructions, icon: b.icon, model: b.model, workstation: b.workstation, computer: b.computer, workflow_id: caller.workflow_id,
       kind: b.kind === 'oneoff' ? 'oneoff' : 'standing', autonomy: caller.autonomy, parent_id: caller.id, created_by: caller.id });
     json(res, 200, { agent: a });

@@ -26,11 +26,21 @@ const chiefId = (wf = S.wf) => [...S.agents.values()].find((a) => a.kind === 'ch
 const isChief = (a) => a?.kind === 'chief';
 const MODELS = [['haiku', 'Haiku', 'Fastest, lightest on usage'], ['sonnet', 'Sonnet', 'Balanced: the default'], ['opus', 'Opus', 'Strong reasoning, uses more'], ['fable', 'Fable', 'Most capable. Falls back automatically when its allowance runs out']];
 const EFFORTS = [['', 'Recommended'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['xhigh', 'Extra high'], ['max', 'Max']];
-const modelName = (m) => MODELS.find(([k]) => k === m)?.[1] || m;
+// every model the user has enabled (Claude + OpenRouter + local), from the server
+const catalog = () => (S.catalog?.length ? S.catalog : MODELS.map(([id, label, note]) => ({ id, label, note, provider: 'claude' })));
+const PROV_NAME = { claude: 'Claude', openrouter: 'OpenRouter', local: 'Local models' };
+const onlyClaude = () => catalog().every((m) => m.provider === 'claude');
+const bareModel = (m) => String(m || '').replace(/^(or|local):/, '');
+const modelName = (m) => catalog().find((x) => x.id === m)?.label || MODELS.find(([k]) => k === m)?.[1] || bareModel(m).split('/').pop();
+function modelPicker(attrs, val) {
+  const groups = {}; for (const m of catalog()) (groups[m.provider] ||= []).push(m);
+  const missing = val && !catalog().some((m) => m.id === val) ? `<option value="${esc(val)}" selected>${esc(modelName(val))} (not available)</option>` : '';
+  return `<select ${attrs}>${missing}${Object.entries(groups).map(([p, ms]) => `<optgroup label="${PROV_NAME[p] || p}">${ms.map((m) => `<option value="${esc(m.id)}" ${m.id === val ? 'selected' : ''}>${esc(m.label)}${m.experimental ? ' · experimental' : ''}</option>`).join('')}</optgroup>`).join('')}</select>`;
+}
 const effortName = (v) => EFFORTS.find(([k]) => k === v)?.[1] || 'Recommended';
 const EFFORT_SHORT = { low: 'low', medium: 'med', high: 'high', xhigh: 'x-high', max: 'max' };
 const effortSelect = (attrs, val, firstLabel = 'Recommended') => `<select ${attrs}>${EFFORTS.map(([v, l]) => `<option value="${v}" ${v === (val || '') ? 'selected' : ''}>${v ? l : firstLabel}</option>`).join('')}</select>`;
-const modelLabelBase = (a) => (a.model === 'fable' && a.effective_model && a.effective_model !== 'fable' ? `fable→${a.effective_model}` : a.model);
+const modelLabelBase = (a) => (a.model === 'fable' && a.effective_model && a.effective_model !== 'fable' ? `fable→${a.effective_model}` : /^(or|local):/.test(a.model) ? `${modelName(a.model)}${a.model.startsWith('local:') ? ' · local' : ''}` : a.model);
 const modelLabel = (a) => `${modelLabelBase(a)}${a.effective_effort ? ` · ${EFFORT_SHORT[a.effective_effort] || a.effective_effort}` : ''}`;
 const computerOf = (a) => (a.kind === 'cloud' ? 'cloud' : a.workstation === 'host' ? 'host' : a.ws_mode === 'desktop' ? 'desktop' : 'light');
 const isCloud = (a) => a?.kind === 'cloud';
@@ -86,7 +96,7 @@ async function load() {
   S.tasks = new Map(st.tasks.map((t) => [t.id, t]));
   S.approvals = new Map(st.approvals.map((a) => [a.id, a]));
   Object.assign(S, { settings: st.settings, rateLimit: st.rateLimit, capacity: st.capacity, models: st.models, limits: st.limits || {}, schedules: st.schedules || [],
-    workflows: st.workflows || [], bridges: st.bridges || [], templates: st.templates || [], cloud: st.cloud || null });
+    workflows: st.workflows || [], bridges: st.bridges || [], templates: st.templates || [], cloud: st.cloud || null, providers: st.providers || null, catalog: st.catalog || [] });
   const qp0 = new URLSearchParams(location.search);
   if (qp0.get('wf')) S.wf = qp0.get('wf');
   if (!wfById(S.wf)) S.wf = 'main';
@@ -138,6 +148,7 @@ function connect() {
     if (!wfById(S.wf)) switchWorkflow('main'); else { renderWfTabs(); renderGraph(); autoFrame(); }
     if ($('#dlg-wf').open && $('#dlg-wf').dataset.kind === 'menu') wfMenu(S.wf);
   });
+  es.addEventListener('providers', (e) => { const d = JSON.parse(e.data); S.providers = d.providers; S.catalog = d.catalog; renderChatHead(); if ($('#settings').classList.contains('open') && !$('#settings').contains(document.activeElement)) renderSettings(); });
   es.addEventListener('cloud', (e) => { S.cloud = JSON.parse(e.data); if ($('#settings').classList.contains('open') && !$('#settings').contains(document.activeElement)) renderSettings(); if ($('#dlg-wf').open && $('#dlg-wf').dataset.kind === 'cloud') renderWizard(); });
   es.addEventListener('templates', (e) => { S.templates = JSON.parse(e.data); if ($('#settings').classList.contains('open')) renderSettings(); });
   es.addEventListener('approval', (e) => {
@@ -720,7 +731,8 @@ document.addEventListener('click', async (e) => {
     const a = S.agents.get(S.selected); const r = pill.getBoundingClientRect();
     const fb = S.models && !S.models.fableAvailable ? `<div class="menu-note">Fable allowance used up until ${new Date(S.models.fableUntil).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })}. Fable agents use ${esc(S.models.fallback)} until then.</div>` : '';
     menu.dataset.agent = a.id;
-    menu.innerHTML = `<div class="menu-h">Model for ${esc(a.name)}</div>${fb}` + MODELS.map(([v, l, d]) => `<button data-model="${v}" class="${a.model === v ? 'on' : ''}"><b>${l}</b><span>${d}</span>${a.model === v ? '<i>✓</i>' : ''}</button>`).join('');
+    const groups = {}; for (const m of catalog()) (groups[m.provider] ||= []).push(m);
+    menu.innerHTML = `<div class="menu-h">Model for ${esc(a.name)}</div>${fb}` + Object.entries(groups).map(([p, ms]) => `${Object.keys(groups).length > 1 ? `<div class="menu-h">${PROV_NAME[p] || p}</div>` : ''}${ms.map((m) => `<button data-model="${esc(m.id)}" class="${a.model === m.id ? 'on' : ''}"><b>${esc(m.label)}${m.experimental ? ' <em class="exp">experimental</em>' : ''}</b><span>${esc(m.note || '')}</span>${a.model === m.id ? '<i>✓</i>' : ''}</button>`).join('')}`).join('');
     menu.style.left = Math.max(12, Math.min(r.left, innerWidth - 282)) + 'px'; menu.style.top = r.bottom + 8 + 'px'; menu.hidden = !menu.hidden;
     return;
   }
@@ -831,7 +843,7 @@ function renderPanel(force) {
       <label class="f"><span>Name ${saved('name')}</span><input data-field="name" value="${esc(a.name)}" maxlength="40"></label></div>
       <label class="f"><span>Role ${saved('role')}</span><input data-field="role" value="${esc(a.role)}" maxlength="200"></label>`}
     <label class="f"><span>${isChief(a) ? 'Standing instructions' : 'Instructions'} ${saved('instructions')}</span><textarea data-field="instructions" rows="4" placeholder="${isChief(a) ? 'e.g. I live in Austin. Keep reports short. Never spend money without asking.' : 'How it should work, tone, boundaries…'}">${esc(a.instructions)}</textarea></label>
-    <label class="f"><span>Model</span>${seg('model', MODELS.map(([v, l]) => [v, l]), a.model)}</label>
+    <label class="f"><span>Model</span>${onlyClaude() ? seg('model', MODELS.map(([v, l]) => [v, l]), a.model) : modelPicker('data-field="model"', a.model)}</label>
     <label class="f"><span>Reasoning</span>${effortSelect('data-field="effort"', a.effort, `Use the ${esc(modelName(a.effective_model || a.model))} setting (${effortName(S.settings.effortByModel?.[a.effective_model || a.model] || '')})`)}</label>
     <label class="f"><span>Autonomy</span>${seg('autonomy', [['ask', 'Ask first'], ['trusted', 'Trusted']], a.autonomy)}</label>
     ${isChief(a) ? '' : `<label class="f"><span>Reports to</span><select data-field="parent_id">${parents.map((p) => `<option value="${esc(p.id)}" ${p.id === a.parent_id ? 'selected' : ''}>${esc(p.icon)} ${esc(p.name)}</option>`).join('')}</select></label>`}
@@ -1027,7 +1039,7 @@ function renderSettings() {
       <div class="row-actions"><button class="btn ${S.settings.paused ? 'primary' : ''}" data-act="pause">${S.settings.paused ? '▶ Resume team' : '⏸ Pause team'}</button></div>
     </section>
     <section><h3>♛ Chief of Staff <em>${esc(wfById(S.wf)?.name || 'Main')} workflow</em></h3>
-      <label class="f"><span>Model</span>${seg('chief-model', MODELS.map(([v, l]) => [v, l]), chief?.model)}</label>
+      <label class="f"><span>Model</span>${onlyClaude() ? seg('chief-model', MODELS.map(([v, l]) => [v, l]), chief?.model) : modelPicker('data-setting="chief-model"', chief?.model)}</label>
       <label class="f"><span>Reasoning</span>${effortSelect('data-setting="chief-effort"', chief?.effort, `Use the ${esc(modelName(chief?.effective_model || chief?.model || ''))} setting (${effortName(S.settings.effortByModel?.[chief?.effective_model || chief?.model] || '')})`)}</label>
       <label class="f"><span>Autonomy on this machine</span>${seg('chief-autonomy', [['ask', 'Ask first'], ['trusted', 'Trusted']], chief?.autonomy)}</label>
       <label class="f"><span>Standing instructions</span><textarea data-chief="instructions" rows="3" placeholder="e.g. I live in Austin. Keep reports short. Never spend money without asking.">${esc(chief?.instructions || '')}</textarea></label>
@@ -1049,6 +1061,7 @@ function renderSettings() {
       ${range('throttle5h', 'One at a time above (5-hour)', 10, 100, 1, 'pct')}
       ${range('throttleWeek', 'One at a time above (weekly)', 10, 100, 1, 'pct', 'At 100% this never kicks in.')}
     </section>
+    ${providersHTML()}
     <section id="cloud-section"><h3>☁ Cloud workers <em>optional</em></h3>
       ${S.cloud?.enabled ? `<div class="kv"><span>status</span><b style="color:var(--mint)">Connected${S.cloud.lastTest?.ok === false ? ' · last test failed' : ''}</b><span>routine</span><b>${esc(S.cloud.routineId)}</b><span>token</span><b>${esc(S.cloud.tokenHint)}</b><span>inbox</span><b>${esc(S.cloud.publicUrl)}</b><span>this hour</span><b>${S.cloud.firesLastHour} / ${S.cloud.firesPerHour} jobs</b></div>
         <div class="row-actions"><button class="btn sm" data-act="cloud-wizard">Edit setup</button><button class="btn sm" data-act="cloud-test">Run test</button><button class="btn danger sm" data-act="cloud-off">Disconnect</button></div>`
@@ -1069,6 +1082,7 @@ $('#settings').addEventListener('change', async (e) => {
   const k = sel.dataset.setting;
   try {
     if (k === 'chief-effort') await patchAgent(chiefId(), { effort: sel.value });
+    else if (k === 'chief-model') await patchAgent(chiefId(), { model: sel.value });
     else if (k.startsWith('effort:')) await api('/api/settings', { method: 'POST', body: { effortByModel: { [k.slice(7)]: sel.value } } });
     toast('Saved');
   } catch (err) { toast(err.message, true); }
@@ -1088,6 +1102,7 @@ $('#settings').addEventListener('click', async (e) => {
   if (sb) {
     const sg = sb.closest('.seg'); $$('button', sg).forEach((x) => x.classList.toggle('on', x === sb));
     try {
+      if (sg.dataset.name.startsWith('prov-')) { if (sg.dataset.name === 'prov-claudeAuth') { pvCapture(); PV.claudeAuth = sb.dataset.v; renderSettings(); } return; }
       if (sg.dataset.name.startsWith('chief-')) await patchAgent(chiefId(), { [sg.dataset.name.slice(6)]: sb.dataset.v });
       else if (sg.dataset.name === 'defaultComputerChoice') await api('/api/settings', { method: 'POST', body: sb.dataset.v === 'host' ? { defaultComputer: 'host' } : { defaultComputer: 'isolated', defaultComputerMode: sb.dataset.v } });
       else await api('/api/settings', { method: 'POST', body: { [sg.dataset.name]: sb.dataset.v } });
@@ -1107,14 +1122,84 @@ $('#settings').addEventListener('click', async (e) => {
   if (act === 'defaults') { await api('/api/settings', { method: 'POST', body: { reset: true } }); toast('Limits reset'); setTimeout(renderSettings, 150); }
 });
 
+// ═════════════════════════ AI providers (settings) ═════════════════════════
+const PV = { draft: {}, claudeAuth: null, or: null, local: null, lists: { openrouter: null, local: null }, filter: { openrouter: '', local: '' }, status: '' };
+function pvSelected(p) { if (!PV[p === 'openrouter' ? 'or' : 'local']) PV[p === 'openrouter' ? 'or' : 'local'] = new Set((S.providers?.[p]?.models) || []); return PV[p === 'openrouter' ? 'or' : 'local']; }
+function pvList(p) {
+  const list = PV.lists[p]; const sel = pvSelected(p);
+  const chips = [...sel].map((m) => `<span class="pv-chip">${esc(m)}<button type="button" data-pv-rm="${p}|${esc(m)}" aria-label="Remove">×</button></span>`).join('') || '<em class="note" style="margin:0">No models chosen yet.</em>';
+  if (!list) return `<div class="pv-chips">${chips}</div>`;
+  const f = PV.filter[p].toLowerCase(); const shown = list.filter((m) => !f || m.id.toLowerCase().includes(f) || String(m.name || '').toLowerCase().includes(f)).slice(0, 80);
+  return `<div class="pv-chips">${chips}</div><input class="pv-search" data-pv-filter="${p}" placeholder="Search ${list.length} models…" value="${esc(PV.filter[p])}">
+    <div class="pv-list">${shown.map((m) => `<label class="pv-item"><input type="checkbox" data-pv-pick="${p}" value="${esc(m.id)}" ${sel.has(m.id) ? 'checked' : ''}><span><b>${esc(m.id)}</b>${m.size ? ` · ${esc(m.size)}` : ''}${m.context ? ` · ${Math.round(m.context / 1000)}k ctx` : ''}${m.price ? `<small>${esc(m.price)}</small>` : ''}</span></label>`).join('') || '<div class="note">No matches.</div>'}</div>`;
+}
+// keep what the user typed/ticked (but hasn't saved) when the card redraws
+function pvCapture() {
+  const v = (id) => $(id)?.value, c = (id) => $(id)?.checked;
+  if (!$('#providers-section')) return;
+  Object.assign(PV.draft, { orOn: c('#pv-or-on'), orKey: v('#pv-or-key'), anthropicKey: v('#pv-anthropic'), locOn: c('#pv-loc-on'), locUrl: v('#pv-loc-url'), locCtx: v('#pv-loc-ctx'), locToken: v('#pv-loc-token'), locKind: $('.seg[data-name="prov-localkind"] .on')?.dataset.v });
+}
+function providersHTML() {
+  const P = S.providers || {}; const D = PV.draft;
+  const or = { ...(P.openrouter || {}), ...(D.orOn !== undefined ? { enabled: D.orOn } : {}) };
+  const loc = { ...(P.local || {}), ...(D.locOn !== undefined ? { enabled: D.locOn } : {}), ...(D.locUrl ? { baseUrl: D.locUrl } : {}), ...(D.locCtx ? { contextTokens: D.locCtx } : {}), ...(D.locKind ? { kind: D.locKind } : {}) };
+  const auth = PV.claudeAuth || P.claudeAuth || 'login';
+  return `<section id="providers-section"><h3>🔌 AI providers</h3>
+    <p class="note" style="margin-top:2px">Every agent runs on Claude Code. Choose what powers it. The Chief can pick any model you enable here.</p>
+    <div class="prov"><div class="prov-h"><b>Claude</b><span class="pill ok">recommended</span></div>
+      <label class="f"><span>Run Claude models with</span>${seg('prov-claudeAuth', [['login', 'My Claude Code login'], ['apikey', 'Anthropic API key']], auth)}</label>
+      ${auth === 'apikey' ? `<label class="f"><span>Anthropic API key ${P.anthropicKey ? `<em>saved (${esc(P.anthropicKey)}); leave empty to keep</em>` : ''}</span><input type="password" id="pv-anthropic" placeholder="sk-ant-…" autocomplete="off" value="${esc(D.anthropicKey || '')}"></label>` : ''}
+      <p class="note">${auth === 'login' ? 'Uses the Claude plan you\'re signed into in Claude Code.' : 'Billed per use by Anthropic (console.anthropic.com).'}</p>
+      <div class="row-actions"><button class="btn sm primary" data-pv="save-claude">Save</button><button class="btn sm" data-pv="test" data-model="haiku">Test</button></div></div>
+    <div class="prov"><div class="prov-h"><b>OpenRouter</b><span class="pill">experimental for non-Claude models</span><label class="pv-toggle"><input type="checkbox" id="pv-or-on" ${or.enabled ? 'checked' : ''}> On</label></div>
+      <label class="f"><span>OpenRouter key ${P.openrouterKey ? `<em>saved (${esc(P.openrouterKey)}); leave empty to keep</em>` : ''}</span><input type="password" id="pv-or-key" placeholder="sk-or-…" autocomplete="off" value="${esc(D.orKey || '')}"></label>
+      <div class="f"><span>Models the Chief may use</span>${pvList('openrouter')}</div>
+      <div class="row-actions"><button class="btn sm" data-pv="load-openrouter">Choose models</button><button class="btn sm primary" data-pv="save-openrouter">Save</button>${or.models?.length ? `<button class="btn sm" data-pv="test" data-model="or:${esc(or.models[0])}">Test</button>` : ''}</div></div>
+    <div class="prov"><div class="prov-h"><b>Local models</b><span class="pill">experimental · needs a strong computer</span><label class="pv-toggle"><input type="checkbox" id="pv-loc-on" ${loc.enabled ? 'checked' : ''}> On</label></div>
+      <label class="f"><span>Server</span>${seg('prov-localkind', Object.entries(P.localKinds || {}).map(([k, v]) => [k, v.label]), loc.kind || 'ollama')}</label>
+      <div class="row2"><label class="f"><span>Address</span><input id="pv-loc-url" value="${esc(loc.baseUrl || '')}"></label><label class="f"><span>Context size (tokens)</span><input id="pv-loc-ctx" type="number" min="4000" step="1000" value="${esc(loc.contextTokens || 64000)}"></label></div>
+      <label class="f"><span>Token <em>optional${P.localToken ? `, saved (${esc(P.localToken)})` : ''}</em></span><input type="password" id="pv-loc-token" autocomplete="off" value="${esc(D.locToken || '')}"></label>
+      <div class="f"><span>Models the Chief may use</span>${pvList('local')}</div>
+      <p class="note">Agent work needs a capable model with tool use and a large context (64k+). Small models will struggle.</p>
+      <div class="row-actions"><button class="btn sm" data-pv="load-local">Find models</button><button class="btn sm primary" data-pv="save-local">Save</button>${loc.models?.length ? `<button class="btn sm" data-pv="test" data-model="local:${esc(loc.models[0])}">Test</button>` : ''}</div></div>
+    <div id="pv-status" class="wz-status ${PV.status.startsWith('✓') ? 'ok' : PV.status.startsWith('✕') ? 'bad' : ''}" ${PV.status ? '' : 'hidden'}>${esc(PV.status)}</div>
+  </section>`;
+}
+const pvSet = (msg) => { PV.status = msg; const el = $('#pv-status'); if (el) { el.hidden = !msg; el.textContent = msg; el.className = `wz-status ${msg.startsWith('✓') ? 'ok' : msg.startsWith('✕') ? 'bad' : ''}`; } };
+$('#settings').addEventListener('input', (e) => { const f = e.target.closest('[data-pv-filter]'); if (f) { PV.filter[f.dataset.pvFilter] = f.value; const box = f.closest('.f'); const pos = f.selectionStart; box.innerHTML = `<span>Models the Chief may use</span>${pvList(f.dataset.pvFilter)}`; const nf = $('[data-pv-filter]', box); nf.focus(); nf.setSelectionRange(pos, pos); } });
+$('#settings').addEventListener('change', (e) => { const c = e.target.closest('[data-pv-pick]'); if (c) { const sel = pvSelected(c.dataset.pvPick); c.checked ? sel.add(c.value) : sel.delete(c.value); const box = c.closest('.f'); $('.pv-chips', box).outerHTML = pvList(c.dataset.pvPick).match(/^<div class="pv-chips">[\s\S]*?<\/div>/)[0]; } });
+$('#settings').addEventListener('click', async (e) => {
+  const rm = e.target.closest('[data-pv-rm]'); if (rm) { const [p, m] = rm.dataset.pvRm.split('|'); pvSelected(p).delete(m); pvCapture(); renderSettings(); return; }
+  const b = e.target.closest('[data-pv]'); if (!b) return;
+  const act = b.dataset.pv; pvCapture();
+  try {
+    if (act === 'save-claude') { const key = $('#pv-anthropic')?.value.trim(); S.providers = await api('/api/providers', { method: 'POST', body: { claudeAuth: PV.claudeAuth || S.providers?.claudeAuth, ...(key ? { anthropicKey: key } : {}) } }); S.catalog = (await api('/api/state')).catalog; PV.claudeAuth = null; delete PV.draft.anthropicKey; PV.status = '✓ Claude settings saved.'; renderSettings(); }
+    if (act === 'load-openrouter' || act === 'load-local') {
+      const p = act.slice(5);
+      if (p === 'local') await api('/api/providers', { method: 'POST', body: { local: { kind: $('.seg[data-name="prov-localkind"] .on')?.dataset.v, baseUrl: $('#pv-loc-url').value.trim() } } });
+      pvSet('Loading models…'); const { models } = await api(`/api/providers/${p}/models`); PV.lists[p] = models; PV.status = ''; renderSettings();
+    }
+    if (act === 'save-openrouter') {
+      const key = $('#pv-or-key').value.trim();
+      S.providers = await api('/api/providers', { method: 'POST', body: { openrouter: { enabled: $('#pv-or-on').checked, models: [...pvSelected('openrouter')], ...(key ? { key } : {}) } } }); S.catalog = (await api('/api/state')).catalog; for (const k of ['orOn', 'orKey']) delete PV.draft[k]; PV.status = '✓ OpenRouter saved.'; renderSettings();
+    }
+    if (act === 'save-local') {
+      const tok = $('#pv-loc-token').value;
+      await api('/api/providers', { method: 'POST', body: { local: { enabled: $('#pv-loc-on').checked, kind: $('.seg[data-name="prov-localkind"] .on')?.dataset.v, baseUrl: $('#pv-loc-url').value.trim(), contextTokens: Number($('#pv-loc-ctx').value), models: [...pvSelected('local')], ...(tok ? { token: tok } : {}) } } }); { const st = await api('/api/state'); S.providers = st.providers; S.catalog = st.catalog; } for (const k of ['locOn', 'locUrl', 'locCtx', 'locToken', 'locKind']) delete PV.draft[k]; PV.status = '✓ Local models saved.'; renderSettings();
+    }
+    if (act === 'test') { pvSet(`Testing ${b.dataset.model}… (one tiny request)`); const r = await api('/api/providers/test', { method: 'POST', body: { model: b.dataset.model } }); pvSet(r.ok ? `✓ ${b.dataset.model} works: replied "${r.reply}" in ${r.seconds}s.` : `✕ ${b.dataset.model}: ${r.error}`); }
+  } catch (err) { pvSet(`✕ ${err.message}`); }
+});
+
 // ═════════════════════════ new agent dialog ═════════════════════════
 const dlg = $('#dlg-new'), fnew = $('#form-new');
 $$('.seg', fnew).forEach((s) => s.addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) $$('button', s).forEach((x) => x.classList.toggle('on', x === b)); }));
 function openNewAgent(parent = chiefId()) {
   fnew.reset();
   const defComp = S.settings.defaultComputer === 'host' ? 'host' : S.settings.defaultComputerMode || 'light';
+  $('#new-model').outerHTML = modelPicker('name="model" id="new-model"', S.settings.defaultModel || 'sonnet');
   $('#new-cloud-opt').hidden = !S.cloud?.enabled;
-  for (const [name, v] of [['model', S.settings.defaultModel], ['computer', defComp], ['kind', 'standing'], ['autonomy', 'ask']]) {
+  for (const [name, v] of [['computer', defComp], ['kind', 'standing'], ['autonomy', 'ask']]) {
     const sg = $(`.seg[data-name="${name}"]`, fnew); if (sg && v) $$('button', sg).forEach((x) => x.classList.toggle('on', x.dataset.v === v));
   }
   $('#new-parent').innerHTML = treeOrder(live()).map(([a, d]) => `<option value="${esc(a.id)}" ${a.id === parent ? 'selected' : ''}>${'  '.repeat(d)}${esc(a.icon)} ${esc(a.name)}</option>`).join('');
