@@ -1,6 +1,6 @@
 {
   "name": "relay",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Self-hosted agent team: a Chief of Staff that builds and runs Claude Code agents, with a live flow dashboard.",
   "type": "module",
   "private": true,

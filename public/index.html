@@ -60,7 +60,10 @@
     <div class="feed" id="feed"></div>
     <form class="composer" id="composer">
       <div class="suggest" id="suggest"></div>
+      <div class="attach-tray" id="attach-tray" hidden></div>
       <div class="box">
+        <button class="attach" type="button" id="attach-btn" title="Attach files" aria-label="Attach files"><svg viewBox="0 0 24 24"><path d="M20 11.5l-7.8 7.8a5 5 0 01-7.1-7.1l8.5-8.5a3.3 3.3 0 014.7 4.7l-8.5 8.5a1.7 1.7 0 01-2.4-2.4l7.8-7.8" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+        <input type="file" id="attach-input" multiple hidden>
         <textarea id="msg" rows="1" enterkeyhint="send" placeholder="Tell the Chief what you need…"></textarea>
         <button class="send" type="submit" aria-label="Send"><svg viewBox="0 0 24 24"><path d="M5 12h13M13 6l6 6-6 6" stroke="currentColor" stroke-width="2.4" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
       </div>

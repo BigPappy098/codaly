@@ -661,7 +661,7 @@ function appendEvent(ev, isLive) {
     if (isLive) g.classList.add('live');
   } else {
     switch (ev.kind) {
-      case 'user_msg': html = `<div class="msg user">${esc(d.text)}</div>`; break;
+      case 'user_msg': html = `${d.files?.length ? userFiles(d) : ''}${d.text ? `<div class="msg user${d.live ? ' live' : ''}">${esc(d.text)}</div>` : ''}${d.live ? '<div class="live-tag">↳ sent while working</div>' : ''}`; break;
       case 'text': html = `<div class="msg agent md ${d.sub ? 'sub' : ''}">${md(d.text)}</div>`; break;
       case 'task_in': { const a = S.agents.get(d.from); html = `<div class="card-ev" style="--h:${hue(a)}"><div class="t">⇣ Task #${d.task} from ${peer(d.from)}</div><div class="b">${esc(d.text)}</div></div>`; break; }
       case 'report_in': { const m = /\[Result from [^(]+\(([^)]+)\)/.exec(d.text); html = `<div class="card-ev done"><div class="t">↩ Result from ${m ? peer(m[1]) : 'teammate'}</div><div class="b">${esc(d.text.replace(/^\[[^\]]*\]\n?/, ''))}</div></div>`; break; }
@@ -711,13 +711,17 @@ function autosize() { msg.style.height = 'auto'; msg.style.height = Math.min(160
 msg.addEventListener('input', autosize);
 msg.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !isMobile()) { e.preventDefault(); $('#composer').requestSubmit(); } });
 $('#composer').addEventListener('submit', async (e) => {
-  e.preventDefault(); const text = msg.value.trim(); if (!text) return;
+  e.preventDefault(); const text = msg.value.trim();
+  if (ATT.some((f) => f.uploading)) return toast('Still uploading…');
+  const files = ATT.filter((f) => f.rel).map((f) => ({ rel: f.rel }));
+  if (!text && !files.length) return;
   if (/\b(password|passcode|passwd|sudo pass|pw)\b\s*(is|:|=)?\s*\S{4,}|\b(sk-[a-z]{2,4}-[\w-]{16,}|ghp_\w{20,}|AKIA[0-9A-Z]{16})/i.test(text)
     && !confirm('This looks like it contains a password or key. Messages are saved in the chat history.\n\nSafer: ask the agent to request it with a hidden field (it will ask you securely). Send anyway?')) return;
   msg.value = ''; autosize();
   if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission();
-  try { await api(`/api/agents/${encodeURIComponent(S.selected)}/message`, { method: 'POST', body: { text } }); }
-  catch (err) { toast(err.message, true); msg.value = text; }
+  const sentAtt = ATT.splice(0); renderTray();
+  try { const r = await api(`/api/agents/${encodeURIComponent(S.selected)}/message`, { method: 'POST', body: { text, files } }); if (r.injected) toast('Sent to the agent while it works'); }
+  catch (err) { toast(err.message, true); msg.value = text; ATT.push(...sentAtt); renderTray(); }
 });
 
 // model menu (chat header + anywhere with [data-model-for])
@@ -1438,6 +1442,54 @@ dlgWf.addEventListener('click', async (e) => {
     WZ.saving = false; renderWizard();
   }
 });
+
+// ═════════════════════════ attachments: pick, drag & drop, paste ═════════════════════════
+const ATT = []; // {id, name, size, kind, uploading, rel, url, error}
+const curWf = () => wfOf(S.agents.get(S.selected)) || 'main';
+function userFiles(d) {
+  return `<div class="ufiles">${d.files.map((f) => `<div class="fcard ufile k-${f.kind}" data-wf="${esc(d.wf)}" data-rel="${esc(f.rel)}" data-kind="${f.kind}" data-name="${esc(f.name)}" data-fopen>
+    ${f.kind === 'image' ? `<img loading="lazy" src="${fileUrl(f, d.wf)}" alt="${esc(f.name)}">` : `<span class="ficon">${FICON[f.kind] || '📄'}</span><span class="uname">${esc(f.name)}<small>${fsize(f.size)}</small></span>`}</div>`).join('')}</div>`;
+}
+function renderTray() {
+  const t = $('#attach-tray'); t.hidden = !ATT.length;
+  t.innerHTML = ATT.map((f) => `<div class="chipf${f.error ? ' err' : ''}${f.uploading ? ' up' : ''}" data-id="${f.id}">
+    ${f.url && f.kind === 'image' ? `<img src="${f.url}" alt="">` : `<span class="ficon">${FICON[f.kind] || '📄'}</span>`}
+    <span class="cn">${esc(f.name)}<small>${f.error ? esc(f.error) : f.uploading ? 'uploading…' : fsize(f.size)}</small></span>
+    <button type="button" class="cx" data-rm="${f.id}" aria-label="Remove ${esc(f.name)}">✕</button></div>`).join('');
+}
+const kindOf = (name) => /\.(png|jpe?g|gif|webp|svg|avif|heic)$/i.test(name) ? 'image' : /\.pdf$/i.test(name) ? 'pdf' : /\.(csv|tsv)$/i.test(name) ? 'table' : /\.(md|markdown)$/i.test(name) ? 'markdown' : /\.html?$/i.test(name) ? 'html' : /\.(txt|log|json|ya?ml|xml|js|ts|py|sh|css|sql)$/i.test(name) ? 'text' : 'file';
+async function addFiles(list) {
+  for (const file of [...list].slice(0, 20 - ATT.length)) {
+    const f = { id: Math.random().toString(36).slice(2), name: file.name || `pasted-${Date.now()}.png`, size: file.size, kind: kindOf(file.name || '.png'), uploading: true };
+    if (f.kind === 'image') try { f.url = URL.createObjectURL(file); } catch {}
+    if (file.size > 50 * 1048576) { f.uploading = false; f.error = 'too large (max 50 MB)'; ATT.push(f); renderTray(); continue; }
+    ATT.push(f); renderTray();
+    try {
+      const r = await fetch(`/api/uploads?wf=${encodeURIComponent(curWf())}&name=${encodeURIComponent(f.name)}`, { method: 'POST', headers: { 'x-relay': '1', 'content-type': 'application/octet-stream' }, body: file });
+      const j = await r.json(); if (!r.ok) throw new Error(j.error || r.statusText);
+      Object.assign(f, { rel: j.rel, size: j.size, uploading: false });
+    } catch (err) { Object.assign(f, { uploading: false, error: err.message }); }
+    renderTray();
+  }
+}
+$('#attach-btn').addEventListener('click', () => $('#attach-input').click());
+$('#attach-input').addEventListener('change', (e) => { addFiles(e.target.files); e.target.value = ''; });
+$('#attach-tray').addEventListener('click', (e) => { const id = e.target.closest('[data-rm]')?.dataset.rm; if (!id) return; const i = ATT.findIndex((f) => f.id === id); if (i >= 0) { ATT.splice(i, 1); renderTray(); } });
+msg.addEventListener('paste', (e) => { const files = [...(e.clipboardData?.files || [])]; if (files.length) { e.preventDefault(); addFiles(files); } });
+{ // drag & drop anywhere on the chat panel
+  const zone = $('#composer').closest('section') || document.body; let depth = 0;
+  const has = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
+  zone.addEventListener('dragenter', (e) => { if (!has(e)) return; e.preventDefault(); depth++; zone.classList.add('dropping'); });
+  zone.addEventListener('dragover', (e) => { if (has(e)) e.preventDefault(); });
+  zone.addEventListener('dragleave', () => { if (--depth <= 0) { depth = 0; zone.classList.remove('dropping'); } });
+  zone.addEventListener('drop', (e) => { if (!has(e)) return; e.preventDefault(); depth = 0; zone.classList.remove('dropping'); addFiles(e.dataTransfer.files); msg.focus(); });
+}
+// placeholder tells you a message will reach a busy agent right away
+function composerHint() {
+  const a = S.agents.get(S.selected); if (!a) return;
+  msg.placeholder = a.status === 'working' ? `Add to what ${a.kind === 'chief' ? 'the Chief' : a.name} is doing…` : a.kind === 'chief' ? 'Tell the Chief what you need…' : `Message ${a.name}…`;
+}
+setInterval(composerHint, 1000);
 
 // ═════════════════════════ first-run setup & this computer ═════════════════════════
 const SYS = { v: null, build: {} };

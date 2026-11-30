@@ -86,6 +86,7 @@ CREATE TABLE IF NOT EXISTS templates(
 `);
 try { db.exec(`ALTER TABLE agents ADD COLUMN workflow_id TEXT DEFAULT 'main'`); } catch {}
 try { db.exec(`ALTER TABLE tasks ADD COLUMN files TEXT DEFAULT '[]'`); } catch {}
+try { db.exec(`ALTER TABLE tasks ADD COLUMN attachments TEXT DEFAULT '[]'`); } catch {}
 try { db.exec(`ALTER TABLE agents ADD COLUMN effort TEXT DEFAULT ''`); } catch {}
 if (!db.prepare("SELECT id FROM workflows WHERE id='main'").get()) db.prepare("INSERT INTO workflows(id,name,icon,hue,sort,created_at) VALUES('main','Main','♛',82,0,?)").run(Date.now());
 try { db.exec(`ALTER TABLE agents ADD COLUMN workstation TEXT DEFAULT 'isolated'`); } catch {}
@@ -576,13 +577,13 @@ setInterval(() => {
 }, 20e3);
 
 // ───────────────────────── tasks & scheduling ─────────────────────────
-function enqueue({ agent_id, from_id, type = 'task', title, body, parent_task = null, depth = 0 }) {
+function enqueue({ agent_id, from_id, type = 'task', title, body, parent_task = null, depth = 0, attachments = [] }) {
   const a = getAgent(agent_id);
   if (!a || a.archived) throw new Error(`Agent ${agent_id} not found or retired`);
   if (depth > MAX_DEPTH) throw new Error('Delegation chain too deep. Do the work yourself or report back.');
   const t = now();
-  const { lastInsertRowid } = q(`INSERT INTO tasks(agent_id,from_id,type,title,body,status,parent_task,depth,created_at,updated_at)
-     VALUES(?,?,?,?,?,'queued',?,?,?,?)`).run(agent_id, from_id, type, (title || body).slice(0, 90), body, parent_task, depth, t, t);
+  const { lastInsertRowid } = q(`INSERT INTO tasks(agent_id,from_id,type,title,body,status,parent_task,depth,created_at,updated_at,attachments)
+     VALUES(?,?,?,?,?,'queued',?,?,?,?,?)`).run(agent_id, from_id, type, (title || body || attachments.map((f) => f.name).join(', ')).slice(0, 90), body, parent_task, depth, t, t, JSON.stringify(attachments));
   const id = Number(lastInsertRowid);
   pushTask(id);
   if (getAgent(from_id)) broadcast('flow', { from: from_id, to: agent_id, type, task: id });
@@ -669,7 +670,8 @@ async function startRun(agent, task) {
   q(`UPDATE tasks SET status='running', updated_at=? WHERE id=?`).run(now(), task.id);
   pushTask(task.id);
   const fromLabel = task.from_id === 'user' ? 'the user' : task.from_id === 'scheduler' ? 'the scheduler' : (() => { const f = getAgent(task.from_id); return f ? `${f.name} (${f.id})` : task.from_id; })();
-  if (!retried.delete(task.id)) emit(agent.id, task.from_id === 'user' ? 'user_msg' : task.type === 'report' ? 'report_in' : 'task_in', { task: task.id, from: task.from_id, text: task.body });
+  const attachments = JSON.parse(task.attachments || '[]');
+  if (!retried.delete(task.id)) emit(agent.id, task.from_id === 'user' ? 'user_msg' : task.type === 'report' ? 'report_in' : 'task_in', { task: task.id, from: task.from_id, text: task.body, ...(attachments.length ? { files: attachments, wf: agent.workflow_id || 'main' } : {}) });
 
   const cwd = path.join(WORKSPACES, agent.id);
   fs.mkdirSync(cwd, { recursive: true });
@@ -697,7 +699,7 @@ async function startRun(agent, task) {
   let setup; try { setup = providers.runSetup(runModel); } catch (e) { return failTask(agent, task, e.message); }
   if (setup.gateway) disallowed = [...disallowed, 'WebSearch']; // Anthropic's server-side web search isn't available through other providers
   const prompt = task.type === 'report' ? task.body : `[Task #${task.id} from ${fromLabel}]\n${task.body}`;
-  const args = ['-p', '--output-format', 'stream-json', '--verbose',
+  const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
     '--model', setup.model,
     '--permission-mode', 'default',
     '--append-system-prompt', systemPrompt(agent),
@@ -712,8 +714,13 @@ async function startRun(agent, task) {
 
   const proc = spawn(CLAUDE, args, { cwd, stdio: ['pipe', 'pipe', 'pipe'],
     env: { ...setup.env, MCP_TOOL_TIMEOUT: String(24 * 3600 * 1000), CLAUDE_CODE_ENTRYPOINT: 'relay' } });
-  proc.stdin.end(prompt);
-  running.set(agent.id, { proc, taskId: task.id });
+  proc.stdin.on('error', () => {});
+  const rs = { proc, taskId: task.id, open: true, gateway: !!setup.gateway, lastInject: 0, endTimer: null };
+  // input stays open while the agent works: follow-up messages are injected into this same run (see injectMessage)
+  rs.send = (text, files) => { if (!rs.open) return false; try { proc.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content: userContent(agent, text, files, rs.gateway) } }) + '\n'); return true; } catch { return false; } };
+  rs.finish = () => { if (!rs.open) return; rs.open = false; try { proc.stdin.end(); } catch {} };
+  rs.send(prompt, attachments);
+  running.set(agent.id, rs);
   setStatus(agent.id, 'working', task.type === 'report' ? 'Reviewing a result' : `Task #${task.id}: ${task.title}`);
 
   let finalText = '', isError = false, stderr = '';
@@ -721,6 +728,7 @@ async function startRun(agent, task) {
   readline.createInterface({ input: proc.stdout }).on('line', (line) => {
     let m; try { m = JSON.parse(line); } catch { return; }
     touch();
+    if (rs.endTimer && m.type !== 'result') { clearTimeout(rs.endTimer); rs.endTimer = null; } // another turn started (a follow-up)
     const sub = !!m.parent_tool_use_id;
     if (m.type === 'system' && m.subtype === 'init' && m.session_id) {
       q('UPDATE agents SET session_id=? WHERE id=?').run(m.session_id, agent.id);
@@ -746,11 +754,14 @@ async function startRun(agent, task) {
     } else if (m.type === 'result') {
       finalText = m.result || ''; isError = !!m.is_error;
       if (m.session_id) q('UPDATE agents SET session_id=? WHERE id=?').run(m.session_id, agent.id);
+      // done, unless a follow-up just arrived and is about to start another turn
+      clearTimeout(rs.endTimer); rs.endTimer = setTimeout(rs.finish, now() - rs.lastInject < 15000 ? 6000 : 400);
     }
   });
   proc.stderr.on('data', (d) => { stderr = (stderr + d).slice(-2000); });
   proc.on('error', (e) => { stderr += e.message; });
   proc.on('close', (code, signal) => {
+    rs.open = false; clearTimeout(rs.endTimer);
     running.delete(agent.id); touch();
     const cur = getTask(task.id);
     if (cur.status === 'running' && runModel === 'fable' && /hit your fable limit/i.test(finalText + stderr)) {
@@ -778,6 +789,39 @@ async function startRun(agent, task) {
     }
     pump();
   });
+}
+
+// ── user attachments + follow-ups
+const UPLOAD_MAX = 50 * 1048576;
+const IMG_TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' };
+function validUploads(wf, list) {
+  if (!Array.isArray(list)) return [];
+  const root = sharedDir(wf);
+  return list.slice(0, 20).map((f) => String(f?.rel || '')).filter((rel) => /^uploads\/[^/]+$/.test(rel)).flatMap((rel) => {
+    try { const real = fs.realpathSync(path.join(root, rel)); if (!real.startsWith(root + path.sep)) return []; const st = fs.statSync(real); return st.isFile() ? [{ rel, name: rel.replace(/^uploads\/\d{8}-\d{6}-[0-9a-f]{4}-/, ''), size: st.size, kind: fileKind(rel) }] : []; } catch { return []; }
+  });
+}
+// Message content for Claude Code: the text, where each attached file lives for THIS agent, and images inline so it can see them
+function userContent(agent, text, files = [], gateway = false) {
+  const wf = agent.workflow_id || 'main';
+  const where = (f) => agent.workstation === 'isolated' ? `/shared/${f.rel}` : path.join(sharedDir(wf), f.rel);
+  let t = text || '';
+  if (files.length) t += `${t ? '\n\n' : ''}[The user attached ${files.length > 1 ? `${files.length} files` : 'a file'}:\n${files.map((f) => `- ${f.name}: ${where(f)}`).join('\n')}${files.some((f) => f.kind === 'image') && !gateway ? '\nImages are also included below so you can see them.' : ''}]`;
+  const blocks = [{ type: 'text', text: t || '(no text)' }];
+  if (!gateway) for (const f of files) {
+    const ext = path.extname(f.rel).toLowerCase(); if (!IMG_TYPES[ext] || f.size > 5 * 1048576) continue;
+    try { blocks.push({ type: 'image', source: { type: 'base64', media_type: IMG_TYPES[ext], data: fs.readFileSync(path.join(sharedDir(wf), f.rel)).toString('base64') } }); } catch {}
+  }
+  return blocks;
+}
+// A message to an agent that's mid-task goes straight into that run instead of waiting for it to finish
+function injectMessage(a, text, files) {
+  const run = running.get(a.id); if (!run?.open || !run.send) return false;
+  if (!run.send(`[Follow-up from the user while you work. Take it into account in what you're doing now]\n${text}`, files)) return false;
+  run.lastInject = now(); if (run.endTimer) { clearTimeout(run.endTimer); run.endTimer = null; }
+  emit(a.id, 'user_msg', { text, live: true, task: run.taskId, ...(files.length ? { files, wf: a.workflow_id || 'main' } : {}) });
+  setStatus(a.id, 'working', 'Reading your follow-up');
+  return true;
 }
 
 // ── deliverable files: shown as cards in chat, up the chain of whoever asked for the work
@@ -1026,8 +1070,26 @@ const routes = [
     pushAgent(id); json(res, 200, { ok: true });
   }],
   ['POST', /^\/api\/agents\/([\w-]+)\/message$/, async (req, res, [id]) => {
-    const b = await body(req); if (!b.text?.trim()) return json(res, 400, { error: 'empty' });
-    json(res, 200, { task: enqueue({ agent_id: id, from_id: 'user', body: b.text.trim() }) });
+    const b = await body(req); const text = String(b.text || '').trim();
+    const a = getAgent(id); if (!a) return json(res, 404, { error: 'no such agent' });
+    const files = validUploads(a.workflow_id || 'main', b.files);
+    if (!text && !files.length) return json(res, 400, { error: 'empty' });
+    if (injectMessage(a, text, files)) return json(res, 200, { injected: true });
+    json(res, 200, { task: enqueue({ agent_id: id, from_id: 'user', body: text, attachments: files }) });
+  }],
+  ['POST', /^\/api\/uploads$/, async (req, res, _, url) => {
+    // raw file body; saved to the workflow's shared folder so every agent (host or isolated) can reach it
+    const wf = url.searchParams.get('wf') || 'main'; if (!getWf(wf)) return json(res, 404, { error: 'no such workflow' });
+    const name = (String(url.searchParams.get('name') || 'file').split(/[\\/]/).pop().replace(/[^\w.\- ()]+/g, '_').replace(/^\.+/, '') || 'file').slice(-120);
+    const dir = path.join(sharedDir(wf), 'uploads'); fs.mkdirSync(dir, { recursive: true });
+    const stamp = new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
+    const rel = `uploads/${stamp}-${crypto.randomBytes(2).toString('hex')}-${name}`; const abs = path.join(sharedDir(wf), rel);
+    let size = 0; const out = fs.createWriteStream(abs);
+    try {
+      for await (const c of req) { size += c.length; if (size > UPLOAD_MAX) throw new Error(`File too large (max ${UPLOAD_MAX / 1048576} MB)`); out.write(c); }
+      await new Promise((r) => out.end(r));
+    } catch (e) { out.destroy(); fs.rmSync(abs, { force: true }); return json(res, 413, { error: e.message }); }
+    json(res, 200, { rel, name, size, kind: fileKind(name) });
   }],
   ['POST', /^\/api\/agents\/([\w-]+)\/stop$/, (req, res, [id]) => { stopAgent(id); json(res, 200, { ok: true }); }],
   ['POST', /^\/api\/agents\/([\w-]+)\/reset$/, (req, res, [id]) => {

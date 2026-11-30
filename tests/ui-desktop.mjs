@@ -13,7 +13,7 @@ try {
   await m.goto(BASE + `/?wf=${SB.wf}`); await m.waitForTimeout(1500);
   await m.locator(`.node[data-id="${agent.id}"] .card`).click(); await m.waitForTimeout(600);
   check('mid width: clicking a node slides the panel in', await m.locator('#agent-panel.open').count() === 1);
-  check('mid width: panel is clickable (above scrim)', await m.evaluate(() => { const r = document.querySelector('#agent-tabs').getBoundingClientRect(); const el = document.elementFromPoint(r.left + 20, r.top + 10); return !!el?.closest('#agent-panel'); }));
+  check('mid width: panel is clickable (above scrim)', !!(await m.waitForFunction(() => { const r = document.querySelector('#agent-tabs').getBoundingClientRect(); const el = document.elementFromPoint(r.left + 20, r.top + 10); return !!el?.closest('#agent-panel'); }, null, { timeout: 3000 }).catch(() => null)));
   await m.screenshot({ path: `${out}w-mid.png` });
   // desktop
   const d = await browser.newPage({ viewport: { width: 1440, height: 900 } }); d.on('pageerror', (e) => errors.push(e.message));
