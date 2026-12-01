@@ -1,6 +1,6 @@
 {
   "name": "codaly",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Your own team of Claude Code agents: a Chief that plans, builds the agents it needs and runs them, with a live flow dashboard.",
   "type": "module",
   "private": true,

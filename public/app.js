@@ -1393,7 +1393,7 @@ function renderWizardInner() {
     <ol class="wz-steps-list">
       <li>Open <a href="https://claude.ai/code/routines" target="_blank" rel="noopener"><b>claude.ai/code/routines ↗</b></a> and choose <b>New routine</b>. Name it <b>Codaly cloud worker</b>.</li>
       <li>Paste this as its prompt:<div class="wz-code tall"><code>${esc(c.prompt || '')}</code>${copyBtn(c.prompt || '')}</div></li>
-      <li><b>Model:</b> pick <b>Sonnet</b> to start. It's strong and light on usage. Avoid models whose allowance you've used up: the routine has no automatic fallback.</li>
+      <li><b>Model:</b> pick <b>Sonnet</b>. Cloud workers always use the model you set here, not Codaly's model settings, and a routine has no automatic fallback. If that model's allowance runs out (Fable, for example), cloud jobs fail until you change it.</li>
       <li><b>Trigger:</b> switch it from <b>Schedule</b> to <b>API</b>. A schedule would run daily with no job.</li>
       <li><b>Repository:</b> pick any repo you own. Don't leave it on <b>None</b>: without a repo the routine becomes a plain chat without the tools cloud jobs need. The repo is only a workspace and won't be changed. An empty private repo is ideal.</li>
       <li><b>Cloud environment:</b> use one with <b>network access: Full</b> (so jobs can browse the web and reach your inbox) and <b>no environment variables or secrets</b>. Cloud jobs can read those, so make a fresh one (e.g. "Codaly") rather than reusing one from another project.</li>

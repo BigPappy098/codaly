@@ -134,6 +134,10 @@ Rules: the result must be self-contained (the user's team can't see this session
     return j;
   }
 
+// Cloud jobs run on the model chosen in the user's claude.ai routine, not Codaly's settings. Explain model/limit errors.
+const MODEL_HINT = ' The cloud worker uses the model set in your claude.ai routine (Codaly can\'t change it, and routines don\'t fall back to another model). Open the routine on claude.ai → Edit → Model, pick Sonnet, save, then try again.';
+const withHint = (text) => /fable|opus|sonnet|haiku|model|usage limit|hit your .{0,20}limit|rate.?limit|allowance/i.test(String(text || '')) && !String(text).includes('claude.ai routine') ? `${text}${MODEL_HINT}` : text;
+
   // called by Codaly's scheduler for tasks assigned to a ☁ Cloud worker
   async function dispatch(agent, task) {
     if (!enabled()) return finishTask(agent, task, false, 'Cloud workers are not set up. Open Settings → Cloud workers.');
@@ -163,6 +167,7 @@ Rules: the result must be self-contained (the user's team can't see this session
   }
   function finishTask(agent, task, ok, text) {
     const cur = getTask(task.id); if (!cur || !['running', 'queued'].includes(cur.status)) return;
+    if (!ok) text = withHint(text);
     q('UPDATE tasks SET status=?, result=?, updated_at=? WHERE id=?').run(ok ? 'done' : 'failed', text, now(), task.id);
     pushTask(task.id);
     emit(agent.id, ok ? 'done' : 'failed', { task: task.id, text: String(text).slice(0, 4000) });
@@ -260,7 +265,7 @@ Rules: the result must be self-contained (the user's team can't see this session
       if (quiet < limit) continue;
       q(`UPDATE cloud_jobs SET status='failed', updated_at=? WHERE id=?`).run(now(), j.id);
       const agent = getAgent(j.agent_id); const task = getTask(j.task_id);
-      if (agent && task) finishTask(agent, task, false, `${j.status === 'sent' ? 'The cloud job never checked in' : `The cloud job went quiet for ${Math.round(quiet)} minutes`}. It may be waiting for approval or have stopped.${j.session_url ? ` Open the session: ${j.session_url}` : ''}`);
+      if (agent && task) finishTask(agent, task, false, `${j.status === 'sent' ? 'The cloud job never checked in' : `The cloud job went quiet for ${Math.round(quiet)} minutes`}. It may be waiting for approval, have stopped, or be unable to use the routine's model (for example, that model's allowance is used up).${j.session_url ? ` Open the session: ${j.session_url}` : ''}`);
     }
   }, 60e3);
 
@@ -334,7 +339,8 @@ Rules: the result must be self-contained (the user's team can't see this session
   // remember the outcome of the latest connection test
   function onTaskUpdate(t) {
     const c = cfg(); if (!c.lastTest || c.lastTest.task !== t.id || !['done', 'failed'].includes(t.status)) return;
-    kvSet('cloud', { ...c, lastTest: { ...c.lastTest, ok: t.status === 'done' && /connected/i.test(t.result || ''), msg: (t.result || '').slice(0, 300), done: now() } }); push();
+    const ok = t.status === 'done' && /connected/i.test(t.result || '');
+    kvSet('cloud', { ...c, lastTest: { ...c.lastTest, ok, msg: (ok ? t.result || '' : withHint(t.result || '')).slice(0, 700), done: now() } }); push();
   }
 
   setTimeout(retireIdle, 3000);
